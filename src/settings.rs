@@ -138,9 +138,14 @@ const GL_END: u32 = 1885;
 /// colori pronti per il vetro: nome, 0xRRGGBB
 const GLASS_COLS: [(&str, u32); 7] = [("Bianco", 0xffffff), ("Grafite", 0x2c2c30), ("Azzurro", 0x7fb8ff), ("Viola", 0xb48cff), ("Rosa", 0xff8fb8), ("Arancio", 0xffb366), ("Verde", 0x7fdca0)];
 const V_SL: u32 = 1140; // 1140..1145: tono, timbro, radio, eco, volume
-/// pagine: 1 isola, 6 tema, 5 widget, 7 voce, 2 barra, 3 generale, 4 informazioni (in quest'ordine a sinistra)
-const ORDER: [u32; 6] = [1, 6, 5, 2, 3, 4];
-const TITLES: [&str; 7] = ["Isola", "Barra delle applicazioni", "Generale", "Informazioni", "Widget", "Tema", "Widget"];
+/// pagine: 1 isola, 6 tema, 5 widget, 7 voce, 2 barra, 3 generale, 8 aggiornamenti,
+/// 9 funzionalità, 4 informazioni (in quest'ordine a sinistra)
+const ORDER: [u32; 8] = [1, 6, 5, 2, 3, 8, 9, 4];
+const TITLES: [&str; 9] = ["Isola", "Barra delle applicazioni", "Generale", "Informazioni", "Widget", "Tema", "Widget", "Aggiornamenti", "Funzionalità"];
+// aggiornamenti
+const T_AUPD: u32 = 2000;
+const B_UCHECK: u32 = 2001;
+const B_UVER: u32 = 2100; // 2100..2400: versioni
 /// colori pronti nel selettore
 const QUICK_COLS: [u32; 12] = [0x000000, 0x1c1c24, 0x2b2d42, 0x14213d, 0x1b4332, 0x3c1642, 0x6b2737, 0xf4f4f6, 0xfff4e0, 0xe0f2ff, 0xffd6e8, 0xffffff];
 /// caratteri suggeriti quando la ricerca è vuota
@@ -180,9 +185,14 @@ impl Row {
 struct Settings {
     page: u32,
     c: Cfg,
-    scroll: [f32; 8],
+    scroll: [f32; 10],
     /// dove deve arrivare lo scorrimento (la rotellina sposta questo, il disegno lo raggiunge piano)
-    scroll_to: [f32; 8],
+    scroll_to: [f32; 10],
+    /// aggiornamenti: versioni pubblicate, richiesta in corso, messaggio, installazione in corso
+    upd_list: Option<Vec<crate::update::Release>>,
+    upd_rx: Option<std::sync::mpsc::Receiver<std::result::Result<Vec<crate::update::Release>, String>>>,
+    upd_msg: String,
+    upd_inst: Option<std::sync::mpsc::Receiver<std::result::Result<(), String>>>,
     content_h: f32,
     running: bool,
     query: String,
@@ -258,8 +268,12 @@ pub fn run() {
     let s = Settings {
         page,
         c: cfg::reload(),
-        scroll: [0.0; 8],
-        scroll_to: [0.0; 8],
+        scroll: [0.0; 10],
+        scroll_to: [0.0; 10],
+        upd_list: None,
+        upd_rx: None,
+        upd_msg: String::new(),
+        upd_inst: None,
         content_h: 0.0,
         running: island_window().is_some(),
         query: String::new(),
@@ -304,10 +318,13 @@ pub fn run() {
         smsg: String::new(),
     };
     let mut s = s;
+    if page == 8 {
+        s.check_updates();
+    }
     // prove: pagina già scorsa e selettore aperto
     if let Some(v) = std::env::var("DI_SCROLL").ok().and_then(|v| v.parse::<f32>().ok()) {
-        s.scroll[(page as usize).saturating_sub(1).min(7)] = v;
-        s.scroll_to[(page as usize).saturating_sub(1).min(7)] = v;
+        s.scroll[(page as usize).saturating_sub(1).min(9)] = v;
+        s.scroll_to[(page as usize).saturating_sub(1).min(9)] = v;
     }
     if let Some(p) = std::env::var("DI_PICK").ok().and_then(|v| v.parse::<u8>().ok()) {
         s.open_pick(p);
@@ -395,6 +412,45 @@ impl Settings {
                 ),
             ],
             5 => vec![],
+            8 => {
+                let cur = crate::update::current();
+                let mut v = vec![(
+                    "",
+                    vec![
+                        Row::Toggle(T_AUPD, "Aggiorna da solo", "Controlla all'avvio e ogni 6 ore e installa le versioni nuove", c.auto_update),
+                        Row::Button(
+                            B_UCHECK,
+                            format!("In uso: versione {}", crate::update::ver_str(cur)),
+                            if self.upd_msg.is_empty() { "Le versioni arrivano da GitHub e vengono controllate prima di installarle".to_string() } else { self.upd_msg.clone() },
+                            "Controlla adesso",
+                            false,
+                        ),
+                    ],
+                )];
+                if let Some(list) = &self.upd_list {
+                    let rows: Vec<Row> = list
+                        .iter()
+                        .take(300)
+                        .enumerate()
+                        .map(|(i, r)| {
+                            let newest = i == 0;
+                            let (lbl, note) = if r.ver == cur {
+                                ("Reinstalla", "In uso")
+                            } else if r.ver > cur {
+                                ("Aggiorna", if newest { "La più recente" } else { "Più nuova" })
+                            } else {
+                                ("Torna a questa", "Precedente")
+                            };
+                            let d = if r.date.is_empty() { note.to_string() } else { format!("{note} · pubblicata il {}", r.date) };
+                            Row::Button(B_UVER + i as u32, format!("Versione {}", crate::update::ver_str(r.ver)), d, lbl, r.ver > cur && newest)
+                        })
+                        .collect();
+                    if !rows.is_empty() {
+                        v.push(("VERSIONI", rows));
+                    }
+                }
+                v
+            }
             3 => {
                 let (state, run_label) = if self.running { ("In esecuzione", "Riavvia") } else { ("Non è in esecuzione", "Avvia") };
                 let inst = match sys::installed_mode() {
@@ -577,6 +633,37 @@ impl Screen for Settings {
                 u.redraw();
             }
         }
+        if let Some(rx) = &self.upd_rx {
+            if let Ok(r) = rx.try_recv() {
+                self.upd_rx = None;
+                match r {
+                    Ok(list) => {
+                        let cur = crate::update::current();
+                        self.upd_msg = if list.is_empty() {
+                            "Nessuna versione pubblicata su GitHub per ora".into()
+                        } else if list[0].ver > cur {
+                            format!("C'è la versione {}", crate::update::ver_str(list[0].ver))
+                        } else {
+                            "Hai la versione più recente".into()
+                        };
+                        self.upd_list = Some(list);
+                    }
+                    Err(e) => self.upd_msg = e,
+                }
+                u.redraw();
+            }
+        }
+        if let Some(rx) = &self.upd_inst {
+            if let Ok(r) = rx.try_recv() {
+                self.upd_inst = None;
+                self.upd_msg = match r {
+                    // l'installazione chiude ClaylandUI (anche questa finestra) e la riapre
+                    Ok(()) => "Installazione in corso…".into(),
+                    Err(e) => e,
+                };
+                u.redraw();
+            }
+        }
         if let Some(rx) = &self.search_rx {
             if let Ok(r) = rx.try_recv() {
                 self.search_rx = None;
@@ -602,7 +689,7 @@ impl Screen for Settings {
         if u.mouse.0 < SIDE {
             return;
         }
-        let i = (self.page as usize - 1).min(7);
+        let i = (self.page as usize - 1).min(9);
         let max = (self.content_h - H + 24.0).max(0.0);
         self.scroll_to[i] = (self.scroll_to[i] - d * 72.0).clamp(0.0, max);
         u.keep_animating();
@@ -619,8 +706,11 @@ impl Screen for Settings {
             n if (SB_PLAY..=SB_HEAR).contains(&n) => self.sound_click(n, u),
             n if (CL_ON..CL_END).contains(&n) => self.clip_click(n, u),
             n if (GL_MAT..GL_END).contains(&n) && n != GL_OPA => self.glass_click(n),
-            n if (NAV..NAV + 7).contains(&n) => {
+            n if (NAV..NAV + ORDER.len() as u32).contains(&n) => {
                 self.page = ORDER[(n - NAV) as usize];
+                if self.page == 8 && self.upd_list.is_none() {
+                    self.check_updates();
+                }
                 self.pick = None;
                 self.naming = false;
             }
@@ -723,6 +813,9 @@ impl Screen for Settings {
                     let _ = DestroyWindow(u.hwnd);
                 }
             }
+            T_AUPD => self.set(|c| c.auto_update = !c.auto_update),
+            B_UCHECK => self.check_updates(),
+            n if (B_UVER..B_UVER + 300).contains(&n) => self.install_version((n - B_UVER) as usize),
             B_RESET => {
                 let dock = self.c.dock;
                 self.set(|c| {
@@ -743,7 +836,16 @@ impl Screen for Settings {
         u.g().logo(Rc::new(18.0, 22.0, 48.0, 48.0));
         u.text("ClaylandUI", 15.0, 700, 72.0, 28.0, SIDE - 80.0, 20.0, Al::L, FG);
         u.text("Impostazioni", 12.5, 400, 72.0, 47.0, SIDE - 80.0, 18.0, Al::L, MUTED);
-        let items = [(Ic::Pill, "Isola"), (Ic::Palette, "Tema"), (Ic::PartlyCloudy, "Widget"), (Ic::Taskbar, "Barra delle applicazioni"), (Ic::Gear, "Generale"), (Ic::Info, "Informazioni")];
+        let items = [
+            (Ic::Pill, "Isola"),
+            (Ic::Palette, "Tema"),
+            (Ic::PartlyCloudy, "Widget"),
+            (Ic::Taskbar, "Barra delle applicazioni"),
+            (Ic::Gear, "Generale"),
+            (Ic::Refresh, "Aggiornamenti"),
+            (Ic::Apps, "Funzionalità"),
+            (Ic::Info, "Informazioni"),
+        ];
         for (i, (ic, l)) in items.iter().enumerate() {
             u.nav(NAV + i as u32, Rc::new(12.0, 96.0 + i as f32 * 42.0, SIDE - 24.0, 38.0), *ic, l, self.page == ORDER[i]);
         }
@@ -752,7 +854,7 @@ impl Screen for Settings {
         // contenuto (scorrevole)
         let x = SIDE + 32.0;
         let w = W - x - 32.0;
-        let i = (self.page as usize - 1).min(7);
+        let i = (self.page as usize - 1).min(9);
         // scorrimento morbido: ogni fotogramma copre una parte della strada che manca
         let max = (self.content_h - H + 24.0).max(0.0);
         self.scroll_to[i] = self.scroll_to[i].clamp(0.0, max.max(self.scroll[i].min(self.scroll_to[i])));
@@ -803,7 +905,8 @@ impl Screen for Settings {
                 y += 96.0 + 24.0;
                 y = self.draw_rows(u, x, y, w);
             }
-            3 => y = self.draw_rows(u, x, y, w),
+            3 | 8 => y = self.draw_rows(u, x, y, w),
+            9 => y = self.draw_features(u, x, y, w),
             5 => {
                 // un widget alla volta, scelto in alto
                 u.segmented(S_WTAB, Rc::new(x, y, w, 36.0), &["Meteo", "Cambia voce", "Soundboard", "Clip"], self.wtab as usize);
@@ -877,6 +980,64 @@ impl Screen for Settings {
 }
 
 impl Settings {
+    fn check_updates(&mut self) {
+        if self.upd_rx.is_some() {
+            return;
+        }
+        self.upd_msg = "Controllo le versioni su GitHub…".into();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::update::list());
+        });
+        self.upd_rx = Some(rx);
+    }
+
+    fn install_version(&mut self, i: usize) {
+        if self.upd_inst.is_some() {
+            return;
+        }
+        let Some(r) = self.upd_list.as_ref().and_then(|l| l.get(i)).cloned() else { return };
+        if r.ver < crate::update::current() && self.c.auto_update {
+            // tornando indietro, "Aggiorna da solo" riporterebbe subito alla più nuova
+            self.set(|c| c.auto_update = false);
+        }
+        self.upd_msg = format!("Scarico e controllo la versione {}…", crate::update::ver_str(r.ver));
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::update::install(&r));
+        });
+        self.upd_inst = Some(rx);
+    }
+
+    /// Elenco delle funzionalità (da FUNZIONALITA.md).
+    fn draw_features(&mut self, u: &mut Ui, x: f32, mut y: f32, w: f32) -> f32 {
+        let intro = "Tutto quello che ClaylandUI sa fare. Le novità di ogni versione si aggiungono qui.";
+        let ih = u.wrap_h(intro, 13.0, 400, w);
+        u.wrap(intro, 13.0, 400, x, y, w, MUTED);
+        y += ih + 20.0;
+        for (title, items) in crate::features::groups() {
+            u.text(&title.to_uppercase(), 11.0, 700, x + 2.0, y, w, 18.0, Al::L, MUTED);
+            y += 24.0;
+            let tw = w - 36.0;
+            let hs: Vec<f32> = items.iter().map(|(_, d)| 14.0 + 20.0 + if d.is_empty() { 0.0 } else { u.wrap_h(d, 12.5, 400, tw) } + 14.0).collect();
+            let total: f32 = hs.iter().sum();
+            u.card(Rc::new(x, y, w, total));
+            let mut ry = y;
+            for (i, ((name, desc), h)) in items.iter().zip(hs.iter()).enumerate() {
+                if i > 0 {
+                    u.g().fill_rr(Rc::new(x + 16.0, ry, w - 32.0, 1.0), 0.0, LINE);
+                }
+                u.text(name, 14.0, 600, x + 18.0, ry + 12.0, tw, 20.0, Al::L, FG);
+                if !desc.is_empty() {
+                    u.wrap(desc, 12.5, 400, x + 18.0, ry + 34.0, tw, MUTED);
+                }
+                ry += h;
+            }
+            y += total + 26.0;
+        }
+        y
+    }
+
     fn search(&mut self) {
         let q = self.query.trim().to_string();
         if q.len() < 2 || self.search_rx.is_some() {

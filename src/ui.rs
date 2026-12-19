@@ -432,7 +432,7 @@ pub fn run(class: PCWSTR, screen: Box<dyn Screen>) {
             // prove: fuori dallo schermo, senza rubare il primo piano
             let _ = SetWindowPos(hwnd, None, -30000, -30000, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-            SetTimer(hwnd, T_ANIM, 400, None);
+            SetTimer(hwnd, T_ANIM, std::env::var("DI_SNAP_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(400), None);
         } else {
             let _ = ShowWindow(hwnd, SW_SHOW);
             let _ = SetForegroundWindow(hwnd);

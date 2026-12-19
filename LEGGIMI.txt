@@ -103,6 +103,15 @@ Mouse fermo su un'app: anteprime dal vivo delle finestre.
 Spegnendola (o chiudendo ClaylandUI) torna la barra di Windows.
 
 
+AGGIORNAMENTI
+-------------
+Impostazioni > Aggiornamenti: "Controlla adesso" mostra le versioni pubblicate su GitHub.
+"Aggiorna da solo" installa le versioni nuove (controlla all'avvio e ogni 6 ore).
+Puoi installare anche una versione precedente (dalla 1.7.0 in poi) e poi riaggiornare;
+tornando indietro "Aggiorna da solo" si spegne. Ogni file scaricato viene controllato
+prima di installarlo. Tutte le funzionalità sono in Impostazioni > Funzionalità.
+
+
 DISINSTALLAZIONE
 ----------------
 Impostazioni di Windows > App > App installate > ClaylandUI > Disinstalla,

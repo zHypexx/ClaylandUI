@@ -30,6 +30,8 @@ mod soundboard;
 mod clip;
 mod glass;
 mod translate;
+mod features;
+mod update;
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
@@ -480,6 +482,7 @@ fn main() {
         if !testing_run() {
             sys::game_opt_first_run();
             listen::recover();
+            update::start_auto();
         }
 
         for ev in [EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MINIMIZEEND] {

@@ -1,6 +1,6 @@
 ﻿[package]
 name = "claylandui"
-version = "1.6.7"
+version = "1.7.0"
 edition = "2021"
 description = "ClaylandUI: isola e barra per Windows, nativa (Direct2D + DirectComposition)"
 
@@ -67,6 +67,7 @@ features = [
     "Win32_System_SystemInformation",
     "Win32_System_SystemServices",
     "Win32_Security",
+    "Win32_Security_Cryptography",
     "Win32_Security_Authorization",
     "Win32_NetworkManagement_WiFi",
     "Win32_System_Power",

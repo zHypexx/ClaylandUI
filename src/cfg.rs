@@ -89,6 +89,8 @@ pub struct Cfg {
     pub privacy: bool,
     /// le finestre di ClaylandUI non compaiono quando si condivide lo schermo
     pub capture_hide: bool,
+    /// aggiornamenti da GitHub installati da soli
+    pub auto_update: bool,
     /// ordine degli elementi della pillola (indici di PILL_ITEMS)
     pub pill_order: [u8; 6],
     /// controlli rapidi: ordine (indici di ITEMS) e quali sono accesi (bit)
@@ -222,6 +224,7 @@ impl Default for Cfg {
             side_bubbles: true,
             privacy: false,
             capture_hide: false,
+            auto_update: false,
             pill_order: [0, 1, 2, 3, 4, 5],
             quick_order: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14],
             // musica, volume, rete, Bluetooth, lingua, voce e soundboard
@@ -308,6 +311,7 @@ fn read() -> Cfg {
         side_bubbles: b("SideBubbles", d.side_bubbles),
         privacy: b("Privacy", d.privacy),
         capture_hide: b("NascondiInCondivisione", d.capture_hide),
+        auto_update: b("AutoUpdate", d.auto_update),
         pill_order: order("PillOrder"),
         quick_order: order("QuickOrder"),
         // elementi nuovi (assenti nell'ordine salvato da una versione vecchia): come da predefinito
@@ -395,6 +399,7 @@ pub fn save(c: &Cfg) {
     sys::set_setting("SideBubbles", bs(c.side_bubbles));
     sys::set_setting("Privacy", bs(c.privacy));
     sys::set_setting("NascondiInCondivisione", bs(c.capture_hide));
+    sys::set_setting("AutoUpdate", bs(c.auto_update));
     sys::set_setting("PillOrder", &order_str(&c.pill_order));
     sys::set_setting("QuickOrder", &order_str(&c.quick_order));
     sys::set_setting("QuickShow", &c.quick_show.to_string());
