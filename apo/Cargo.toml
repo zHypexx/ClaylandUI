@@ -1,0 +1,42 @@
+[package]
+name = "clay-voice"
+version = "1.0.0"
+edition = "2021"
+description = "Effetto voce di ClaylandUI (APO per il motore audio di Windows)"
+
+[lib]
+name = "clay_voice"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+windows-core = "0.58"
+
+[dependencies.windows]
+version = "0.58"
+features = [
+    "implement",
+    "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Apo",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Memory",
+    "Win32_System_Com",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_Shell_PropertiesSystem",
+]
+
+# crate a sé (non fa parte del progetto principale): qui un errore non deve chiudere il
+# motore audio di Windows, quindi niente panic = "abort"
+[workspace]
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = true
+debug = false
+
+[profile.test]
+opt-level = 3

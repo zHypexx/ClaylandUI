@@ -1,0 +1,109 @@
+CLAYLANDUI
+==========
+
+Un'isola in cima allo schermo con ora, musica, volume, rete, Bluetooth, meteo, timer,
+traduttore e altro. Se vuoi, anche una barra nuova al posto di quella di Windows.
+Come l'argilla (clay), la modelli tu: scegli cosa vedere, dove e con che colori.
+Un solo file, niente da installare a parte.
+
+Serve Windows 10 (2004 o più recente) o Windows 11, a 64 bit.
+
+Prima si chiamava "Dynamic Island": aggiornando, la vecchia versione viene tolta da sola
+e le tue impostazioni restano.
+
+
+INSTALLAZIONE
+-------------
+1. Estrai lo zip e apri ClaylandUI.exe.
+2. Se Windows dice "Windows ha protetto il PC": "Ulteriori informazioni" > "Esegui comunque"
+   (il programma non ha una firma digitale a pagamento).
+3. Scegli "Solo per me" o "Per tutti gli utenti" (chiede il permesso di amministratore),
+   le opzioni e premi "Installa". "Prova senza installare" la apre solo per questa volta.
+
+
+COME SI USA
+-----------
+- Mouse sull'isola: si allarga e mostra i controlli.
+- Clic su un controllo: si apre lì nell'isola. La freccia in alto a sinistra ti riporta
+  ai controlli.
+- Clic sull'isola: apre il pannello.
+- Rotellina sull'isola: volume.
+- Cerchi ai lati: se hai più cose in corso (musica, timer, altre fonti audio), clic su un
+  cerchio per vederla nell'isola.
+- Matita: disegna sullo schermo. Esc chiude, Ctrl+Z annulla, 1-6 colori,
+  P penna, H evidenziatore, E gomma.
+- Tasto destro sull'isola: Impostazioni ed Esci.
+- Nei giochi e nei video a schermo intero l'isola si nasconde: porta il mouse in alto
+  al centro per farla tornare.
+
+Cosa compare e dove lo decidi in Impostazioni > Isola, per ogni elemento:
+- "Sempre in vista": nella pillola, accanto all'ora;
+- "Al passaggio del mouse": tra i controlli;
+- "Quando clicchi l'isola": nel pannello.
+Ordine con le frecce, oppure trascinando gli elementi nell'anteprima.
+
+
+GLI ELEMENTI
+------------
+- Musica: play/pausa, avanti, indietro, barra del brano, casuale e ripeti. Con più fonti
+  (Spotify, YouTube…) scegli quale controllare.
+- Volume, Casse e microfono: volume e dispositivo di uscita/entrata.
+- Rete: connessione attuale, IP, ping, "Risolvi problemi" e l'elenco delle reti Wi-Fi.
+  Clic su una rete per collegarti; se serve, scrivi la password e premi Invio.
+  Da Windows 11 24H2 l'elenco delle reti si vede solo con la posizione attiva
+  (Impostazioni di Windows > Privacy > Posizione): l'isola te lo dice e apre la pagina.
+- Bluetooth: accendi, spegni, collega e associa dispositivi.
+- Lingua: passa alla lingua successiva della tastiera.
+- Cambia voce: accendi/spegni e scegli la voce (vedi sotto).
+- App in background: le icone vicino all'orologio di Windows (clic e tasto destro).
+- Meteo: scegli la città in Impostazioni > Meteo. Dati MET Norway (CC BY 4.0),
+  ricerca città con OpenStreetMap: ricevono solo il nome o le coordinate.
+- CPU e RAM: clic = Gestione attività. Si leggono solo quando sono visibili.
+- Timer: 1, 5, 10, 25 minuti o cronometro.
+- Traduttore: scrivi o incolla il testo, la lingua di partenza la riconosce da sola.
+  Le frecce scambiano le lingue, l'icona copia la traduzione.
+  Usa il servizio gratuito MyMemory: riceve solo il testo da tradurre
+  (al massimo 480 caratteri alla volta, con un limite giornaliero).
+- Disegno: la matita.
+
+
+CAMBIA VOCE
+-----------
+Impostazioni > Voce. Cambia la voce in tempo reale in tutte le app (Discord, giochi,
+Teams…), senza microfoni virtuali: l'effetto si aggiunge al microfono vero.
+1. In fondo, "Attiva" sul microfono che usi (quello predefinito, di solito).
+   Windows chiede il permesso di amministratore e l'audio si ferma un paio di secondi.
+2. Accendi "Cambia voce" e scegli una voce, oppure regola tu:
+   Tono (più grave o più acuta), Timbro, Radio, Eco, Volume e Robot.
+3. "Salva come nuova voce" la aggiunge alle voci; la "x" la elimina.
+Quando un'app usa davvero il microfono con l'effetto, in alto compare
+"In uso adesso". Su Discord: Impostazioni > Voce e video > "Facciamo un test".
+Se non succede niente, il registro di quello che è stato fatto è in
+C:\ProgramData\ClaylandUI\voce.log.
+"Togli" (o la disinstallazione) rimette il microfono esattamente com'era.
+Ritardo aggiunto: circa 16 millisecondi. Le app che usano il microfono in modalità
+"grezza" lo saltano.
+
+
+TEMA
+----
+Impostazioni > Tema: scuro, chiaro o tuo (sfondo, testo, riquadri, opacità),
+colore d'accento e carattere. "Salva" lo tiene tra i temi; "Esporta file…" e
+"Copia codice" servono per condividerlo, "Importa file…" e "Incolla codice" per usarne uno.
+Vale per isola, barra e anteprime delle finestre.
+
+
+BARRA DELLE APPLICAZIONI (SE VUOI)
+---------------------------------
+Impostazioni > Barra delle applicazioni > "Usa questa barra".
+Start e Mostra desktop a sinistra, Cestino a destra, al centro le app aggiunte e aperte.
+Clic: apre, porta davanti o riduce. Clic centrale: nuova finestra.
+Tasto destro: finestre aperte, aggiungi/togli dalla barra, chiudi.
+Mouse fermo su un'app: anteprime dal vivo delle finestre.
+Spegnendola (o chiudendo ClaylandUI) torna la barra di Windows.
+
+
+DISINSTALLAZIONE
+----------------
+Impostazioni di Windows > App > App installate > ClaylandUI > Disinstalla,
+oppure Impostazioni di ClaylandUI > Generale > Disinstalla.
