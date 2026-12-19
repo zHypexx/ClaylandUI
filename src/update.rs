@@ -140,7 +140,7 @@ pub fn install(r: &Release) -> Result<(), String> {
     Ok(())
 }
 
-/// Nell'isola: se "Aggiorna da solo" è acceso, controlla poco dopo l'avvio e poi ogni 6 ore,
+/// Nell'isola: se "Aggiornamenti automatici" è acceso, controlla poco dopo l'avvio e poi ogni 6 ore,
 /// e installa solo versioni più nuove di quella in uso.
 pub fn start_auto() {
     std::thread::spawn(|| {

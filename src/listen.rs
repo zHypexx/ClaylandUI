@@ -1,4 +1,4 @@
-//! "Ascoltati": il microfono, già passato dal cambia voce di Windows, mandato nelle cuffie.
+//! "Ascolto di prova": il microfono, già passato dal cambia voce di Windows, mandato nelle cuffie.
 //!
 //! Si legge il microfono come una qualsiasi app (Discord, OBS), quindi con l'effetto già applicato,
 //! e lo si suona sull'uscita predefinita con poca attesa (~30-50 ms).

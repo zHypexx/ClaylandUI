@@ -21,7 +21,7 @@ pub const ACCENTS: [(&str, (f32, f32, f32)); 8] = [
 /// Elementi della pillola (isola a riposo), nell'ordine predefinito.
 pub const PILL_ITEMS: [&str; 6] = ["Meteo", "CPU e RAM", "Rete", "Bluetooth", "Batteria", "Lingua"];
 /// Elementi dell'isola: ognuno può stare nei controlli rapidi (mouse sopra) e/o nel pannello.
-pub const ITEMS: [&str; 15] = ["Musica", "Volume", "Rete", "Bluetooth", "Lingua", "Cambia voce", "App in background", "Casse e microfono", "Meteo", "CPU e RAM", "Timer", "Traduttore", "Disegno", "Soundboard", "Clip"];
+pub const ITEMS: [&str; 15] = ["Musica", "Volume", "Rete", "Bluetooth", "Lingua", "Cambio voce", "App in background", "Casse e microfono", "Meteo", "CPU e RAM", "Timer", "Traduttore", "Disegno", "Soundboard", "Clip"];
 pub const N_ITEMS: usize = ITEMS.len();
 pub const IT_MUSIC: u8 = 0;
 pub const IT_VOL: u8 = 1;

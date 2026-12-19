@@ -19,7 +19,7 @@ Tutto quello che il programma sa fare. Questo file si vede anche dentro il progr
 - **Rete**: connessione, IP, ping, "Risolvi problemi" ed elenco delle reti Wi-Fi a cui collegarsi (con password).
 - **Bluetooth**: accendi, spegni, collega e associa dispositivi.
 - **Lingua della tastiera**: passa alla lingua successiva.
-- **Cambia voce**: accende, spegne e sceglie la voce.
+- **Cambio voce**: accende, spegne e sceglie la voce.
 - **App in background**: le icone vicino all'orologio di Windows, con clic e tasto destro come nella barra di Windows.
 - **Meteo**: tempo della città scelta (dati MET Norway).
 - **CPU e RAM**: uso del processore e della memoria; clic per Gestione attività.
@@ -52,7 +52,7 @@ Tutto quello che il programma sa fare. Questo file si vede anche dentro il progr
 
 ## Widget
 - **Meteo**: ricerca della città (OpenStreetMap).
-- **Cambia voce**: cambia la voce in tempo reale in tutte le app senza microfoni virtuali (tono, timbro, radio, eco, volume, robot), voci salvate, ascolto di prova.
+- **Cambio voce**: cambia la voce in tempo reale in tutte le app senza microfoni virtuali (tono, timbro, radio, eco, volume, robot), voci salvate, ascolto di prova.
 - **Soundboard**: suoni con tasti rapidi che entrano nel microfono, sentiti da chi ti ascolta su Discord e nei giochi.
 - **Clip**: tiene pronti gli ultimi secondi dello schermo con l'audio e li salva con un tasto (anche nei giochi); scegli durata, qualità, risoluzione, fotogrammi, audio del PC e microfono. La compressione la fa la scheda video (NVIDIA, AMD, Intel).
 
@@ -63,6 +63,6 @@ Tutto quello che il programma sa fare. Questo file si vede anche dentro il progr
 - **Installazione**: per te o per tutti gli utenti, disinstallazione, impostazioni predefinite.
 
 ## Aggiornamenti
-- **Aggiornamenti da GitHub**: controlla le versioni pubblicate e, se vuoi, aggiorna da solo.
+- **Aggiornamenti da GitHub**: controlla le versioni pubblicate e, con gli aggiornamenti automatici accesi, installa da solo quelle nuove.
 - **Scegli la versione**: puoi installare qualsiasi versione dalla 1.7.0 in poi, anche per tornare indietro, e poi riaggiornare.
 - **Controllo dell'integrità**: ogni file scaricato viene verificato prima di installarlo.

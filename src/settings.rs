@@ -237,7 +237,7 @@ struct Settings {
     vnaming: bool,
     vname: String,
     vuse: bool,
-    /// "Ascoltati" acceso
+    /// "Ascolto di prova" acceso
     vlisten: bool,
     /// suoni della soundboard
     sounds: Vec<crate::soundboard::Sound>,
@@ -377,14 +377,14 @@ impl Settings {
                     vec![
                         Row::Toggle(T_EQ, "Barrette della musica", "Si muovono accanto all'ora mentre ascolti", c.show_eq),
                         Row::Toggle(T_BUBS, "Bolle ai lati", "Musica, timer e altre fonti audio accanto all'isola", c.side_bubbles),
-                        Row::Toggle(T_OSDV, "Mostra il volume quando cambia", "", c.osd_volume),
+                        Row::Toggle(T_OSDV, "Avviso del volume", "", c.osd_volume),
                         Row::Toggle(T_OSDC, "Avvisi di rete e Bluetooth", "Internet perso o tornato, cuffie collegate…", c.osd_conn),
-                        Row::Toggle(T_FULL, "Nascondi a schermo intero", "Nei video torna col mouse sul bordo; nei giochi resta nascosta", c.hide_fullscreen),
+                        Row::Toggle(T_FULL, "Nascosta a schermo intero", "Nei video torna col mouse sul bordo; nei giochi resta nascosta", c.hide_fullscreen),
                     ],
                 ),
             ],
             2 => vec![
-                ("", vec![Row::Toggle(T_DOCK, "Usa questa barra", "Al posto di quella di Windows, che torna se la spegni", c.dock)]),
+                ("", vec![Row::Toggle(T_DOCK, "Barra di ClaylandUI", "Al posto di quella di Windows, che torna se la spegni", c.dock)]),
                 (
                     "ASPETTO",
                     vec![
@@ -392,13 +392,13 @@ impl Settings {
                         Row::Seg(S_DBG, "Sfondo", "", &["Trasparente", "Normale", "Pieno"], c.dock_bg as usize),
                         Row::Seg(S_DROUND, "Angoli", "", &["Squadrati", "Normali", "Arrotondati", "Pillola"], c.dock_round as usize),
                         Row::Seg(S_DEDGE, "Posizione", if c.island_edge == c.dock_edge { "Unita all'isola (stesso bordo)" } else { "Sul bordo dell'isola si uniscono" }, &EDGES, c.dock_edge as usize),
-                        Row::Seg(S_MSTYLE, "Con l'isola", "Quando sono sullo stesso bordo", &["Sopra la barra", "Affiancate", "Nella barra"], c.merge_style as usize),
+                        Row::Seg(S_MSTYLE, "Unione con l'isola", "Quando sono sullo stesso bordo", &["Sopra la barra", "Affiancate", "Nella barra"], c.merge_style as usize),
                         Row::Seg(S_IBPOS, "Posizione dell'isola", "Rispetto alla barra", &["All'inizio", "Al centro", "Alla fine"], c.island_bar_pos as usize),
                     ],
                 ),
                 (
                     "COMPORTAMENTO",
-                    vec![Row::Seg(S_DHIDE, "Quando nasconderla", "Riappare col mouse sul suo bordo", &["Se coperta", "Mai", "Sempre"], c.dock_hide as usize)],
+                    vec![Row::Seg(S_DHIDE, "Nascondimento automatico", "Riappare col mouse sul suo bordo", &["Se coperta", "Mai", "Sempre"], c.dock_hide as usize)],
                 ),
                 (
                     "ELEMENTI",
@@ -417,7 +417,7 @@ impl Settings {
                 let mut v = vec![(
                     "",
                     vec![
-                        Row::Toggle(T_AUPD, "Aggiorna da solo", "Controlla all'avvio e ogni 6 ore e installa le versioni nuove", c.auto_update),
+                        Row::Toggle(T_AUPD, "Aggiornamenti automatici", "Controlla all'avvio e ogni 6 ore e installa le versioni nuove", c.auto_update),
                         Row::Button(
                             B_UCHECK,
                             format!("In uso: versione {}", crate::update::ver_str(cur)),
@@ -462,18 +462,18 @@ impl Settings {
                 let mut v = vec![
                     (
                         "LINGUA",
-                        vec![Row::Seg(S_LANG, "Lingua di ClaylandUI", "\"Automatica\" segue la lingua di Windows", &["Automatica", "Italiano", "English"], c.ui_lang as usize)],
+                        vec![Row::Seg(S_LANG, "Lingua", "Automatica: quella di Windows", &["Automatica", "Italiano", "English"], c.ui_lang as usize)],
                     ),
-                    ("AVVIO", vec![Row::Toggle(T_AUTO, "Avvia con Windows", "Parte da sola quando accedi al PC", sys::autostart_enabled())]),
+                    ("AVVIO", vec![Row::Toggle(T_AUTO, "Avvio con Windows", "Parte da sola quando accedi al PC", sys::autostart_enabled())]),
                     (
                         "GIOCHI",
-                        vec![Row::Toggle(T_GOPT, "Ottimizza i giochi in finestra", "Impostazione di Windows: meno scatti quando isola o barra compaiono sopra un gioco", sys::game_opt())],
+                        vec![Row::Toggle(T_GOPT, "Ottimizzazione dei giochi in finestra", "Impostazione di Windows: meno scatti quando isola o barra compaiono sopra un gioco", sys::game_opt())],
                     ),
                     (
                         "PRIVACY",
                         vec![
                             Row::Toggle(T_PRIV, "Modalità privacy", "Nasconde brani, IP, nomi delle reti e città. Anche dal tasto destro sull'isola", c.privacy),
-                            Row::Toggle(T_CAPT, "Invisibile quando condividi lo schermo", "Tu la vedi, chi guarda su Discord, Teams o OBS no", c.capture_hide),
+                            Row::Toggle(T_CAPT, "Invisibilità nelle condivisioni", "Tu la vedi, chi guarda su Discord, Teams o OBS no", c.capture_hide),
                         ],
                     ),
                     ("ISOLA", vec![Row::Button(B_RUN, state.to_string(), String::new(), run_label, false)]),
@@ -909,7 +909,7 @@ impl Screen for Settings {
             9 => y = self.draw_features(u, x, y, w),
             5 => {
                 // un widget alla volta, scelto in alto
-                u.segmented(S_WTAB, Rc::new(x, y, w, 36.0), &["Meteo", "Cambia voce", "Soundboard", "Clip"], self.wtab as usize);
+                u.segmented(S_WTAB, Rc::new(x, y, w, 36.0), &["Meteo", "Cambio voce", "Soundboard", "Clip"], self.wtab as usize);
                 y += 36.0 + 26.0;
                 y = match self.wtab {
                     0 => self.draw_city(u, x, y, w),
@@ -998,7 +998,7 @@ impl Settings {
         }
         let Some(r) = self.upd_list.as_ref().and_then(|l| l.get(i)).cloned() else { return };
         if r.ver < crate::update::current() && self.c.auto_update {
-            // tornando indietro, "Aggiorna da solo" riporterebbe subito alla più nuova
+            // tornando indietro, "Aggiornamenti automatici" riporterebbe subito alla più nuova
             self.set(|c| c.auto_update = false);
         }
         self.upd_msg = format!("Scarico e controllo la versione {}…", crate::update::ver_str(r.ver));
@@ -1911,7 +1911,7 @@ impl Settings {
         let name = match u.hot {
             Some(SW) => Some("Come Windows"),
             Some(id) if id > SW && id <= SW + ACCENTS.len() as u32 => Some(ACCENTS[(id - SW - 1) as usize].0),
-            Some(id) if id == SW + ACCENT_CUSTOM as u32 => Some("Scegli tu"),
+            Some(id) if id == SW + ACCENT_CUSTOM as u32 => Some("Personalizzato"),
             _ => None,
         };
         if let Some(n) = name {
@@ -2015,7 +2015,7 @@ impl Settings {
         let name = match u.hot {
             Some(GL_SW) => Some("Nessuno: vetro trasparente"),
             Some(id) if id > GL_SW && id < last => Some(GLASS_COLS[(id - GL_SW - 1) as usize].0),
-            Some(id) if id == last => Some("Scegli tu"),
+            Some(id) if id == last => Some("Personalizzato"),
             _ => None,
         };
         if let Some(nm) = name {
@@ -2049,7 +2049,7 @@ impl Settings {
         line(u, ry);
         Self::seg_row(u, GL_TEXT, x, ry, w, rh, "Testo", &["Automatico", "Chiaro", "Scuro"], self.c.glass_text as usize);
         y += card.h + 10.0;
-        let hint = "Vale per l'isola e la barra delle applicazioni. Il vetro piega e sfoca quello che c'è dietro, i riflessi sui bordi seguono il mouse e con «Automatico» il testo diventa chiaro o scuro da solo per restare leggibile. Le finestre di ClaylandUI non compaiono più nelle catture dello schermo (anche nelle clip), altrimenti il vetro vedrebbe sé stesso.";
+        let hint = "Vale per l'isola e la barra delle applicazioni. Il vetro piega e sfoca quello che c'è dietro, i riflessi sui bordi seguono il mouse e con «Automatico» il testo diventa chiaro o scuro da solo per restare leggibile. Con «Invisibilità nelle condivisioni» (Generale) il vetro è sempre dal vivo; senza, isola e barra restano visibili nelle dirette e il vetro si aggiorna quando cambia quello che c'è dietro.";
         let hh = u.wrap_h(hint, 12.0, 400, w - 4.0);
         u.wrap(hint, 12.0, 400, x + 2.0, y, w - 4.0, MUTED);
         y + hh + 26.0
@@ -2670,7 +2670,7 @@ impl Settings {
         let sw = 4.0 * 80.0;
         u.segmented(SB_VOL, Rc::new(right - sw, y + 16.0, sw, 32.0), &["25%", "50%", "75%", "100%"], sel);
         u.g().fill_rr(Rc::new(x + 16.0, y + 64.0, w - 32.0, 1.0), 0.0, LINE);
-        u.text("Senti anche tu", 14.0, 500, x + 18.0, y + 64.0 + 12.0, w - 120.0, 20.0, Al::L, FG);
+        u.text("Ascolto in cuffia", 14.0, 500, x + 18.0, y + 64.0 + 12.0, w - 120.0, 20.0, Al::L, FG);
         u.text("I suoni suonano anche nelle tue cuffie", 12.5, 400, x + 18.0, y + 64.0 + 33.0, w - 120.0, 18.0, Al::L, MUTED);
         u.toggle(SB_HEAR, right, y + 64.0 + 32.0, sb::hear());
         y + card.h + 26.0
@@ -2779,7 +2779,7 @@ impl Settings {
         } else {
             crate::soundboard::key_name(o.mods, o.vk)
         };
-        u.text("Tasto per salvare", 14.0, 500, x + 18.0, y + rh, 220.0, rh, Al::L, FG);
+        u.text("Tasto di salvataggio", 14.0, 500, x + 18.0, y + rh, 220.0, rh, Al::L, FG);
         u.button(CL_KEY, Rc::new(right - 170.0, y + rh + 15.0, 170.0, 34.0), &lbl, self.cbind, true);
         line(u, y + rh * 2.0);
         let secs = cl::SECS.iter().position(|&s| s == o.secs).unwrap_or(1);
@@ -2903,7 +2903,7 @@ impl Settings {
 
         // --- ascoltati: la voce cambiata nelle cuffie, per provarla
         u.card(Rc::new(x, y, w, 64.0));
-        u.text("Ascoltati", 14.0, 500, x + 18.0, y + 12.0, w - 120.0, 20.0, Al::L, FG);
+        u.text("Ascolto di prova", 14.0, 500, x + 18.0, y + 12.0, w - 120.0, 20.0, Al::L, FG);
         let (sub, sc) = if self.vlisten && !(v.on && mic.is_some()) {
             ("Ora senti la voce normale: accendi il cambia voce qui sopra", a)
         } else if self.vlisten {
@@ -3036,7 +3036,7 @@ impl Settings {
             if m.default {
                 sub.push("Predefinito");
             }
-            sub.push(if m.installed { "Cambia voce attivo" } else { "Voce normale" });
+            sub.push(if m.installed { "Cambio voce attivo" } else { "Voce normale" });
             let busy = self.vbusy.as_ref().is_some_and(|b| b.0 == m.id);
             let lbl = if busy { "Un attimo…" } else if m.installed { "Togli" } else { "Attiva" };
             let bw = u.measure(lbl, 14.0, 500) + 40.0;

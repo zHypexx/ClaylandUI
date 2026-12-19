@@ -54,7 +54,7 @@ GLI ELEMENTI
   (Impostazioni di Windows > Privacy > Posizione): l'isola te lo dice e apre la pagina.
 - Bluetooth: accendi, spegni, collega e associa dispositivi.
 - Lingua: passa alla lingua successiva della tastiera.
-- Cambia voce: accendi/spegni e scegli la voce (vedi sotto).
+- Cambio voce: accendi/spegni e scegli la voce (vedi sotto).
 - App in background: le icone vicino all'orologio di Windows (clic e tasto destro).
 - Meteo: scegli la città in Impostazioni > Meteo. Dati MET Norway (CC BY 4.0),
   ricerca città con OpenStreetMap: ricevono solo il nome o le coordinate.
@@ -67,13 +67,13 @@ GLI ELEMENTI
 - Disegno: la matita.
 
 
-CAMBIA VOCE
+CAMBIO VOCE
 -----------
 Impostazioni > Voce. Cambia la voce in tempo reale in tutte le app (Discord, giochi,
 Teams…), senza microfoni virtuali: l'effetto si aggiunge al microfono vero.
 1. In fondo, "Attiva" sul microfono che usi (quello predefinito, di solito).
    Windows chiede il permesso di amministratore e l'audio si ferma un paio di secondi.
-2. Accendi "Cambia voce" e scegli una voce, oppure regola tu:
+2. Accendi "Cambio voce" e scegli una voce, oppure regola tu:
    Tono (più grave o più acuta), Timbro, Radio, Eco, Volume e Robot.
 3. "Salva come nuova voce" la aggiunge alle voci; la "x" la elimina.
 Quando un'app usa davvero il microfono con l'effetto, in alto compare
@@ -106,9 +106,9 @@ Spegnendola (o chiudendo ClaylandUI) torna la barra di Windows.
 AGGIORNAMENTI
 -------------
 Impostazioni > Aggiornamenti: "Controlla adesso" mostra le versioni pubblicate su GitHub.
-"Aggiorna da solo" installa le versioni nuove (controlla all'avvio e ogni 6 ore).
+"Aggiornamenti automatici": installa le versioni nuove (controlla all'avvio e ogni 6 ore).
 Puoi installare anche una versione precedente (dalla 1.7.0 in poi) e poi riaggiornare;
-tornando indietro "Aggiorna da solo" si spegne. Ogni file scaricato viene controllato
+tornando indietro gli aggiornamenti automatici si spengono. Ogni file scaricato viene controllato
 prima di installarlo. Tutte le funzionalità sono in Impostazioni > Funzionalità.
 
 

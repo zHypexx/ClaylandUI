@@ -232,7 +232,7 @@ unsafe extern "system" fn on_winevent(_h: HWINEVENTHOOK, _e: u32, _w: HWND, _o: 
 unsafe fn show_menu(hwnd: HWND) {
     let Ok(m) = CreatePopupMenu() else { return };
     let auto = sys::autostart_enabled();
-    let _ = AppendMenuW(m, MF_STRING | if auto { MF_CHECKED } else { MF_UNCHECKED }, 1, &HSTRING::from(crate::i18n::tr("Avvia con Windows").as_ref()));
+    let _ = AppendMenuW(m, MF_STRING | if auto { MF_CHECKED } else { MF_UNCHECKED }, 1, &HSTRING::from(crate::i18n::tr("Avvio con Windows").as_ref()));
     let dock_on = dock::enabled();
     let _ = AppendMenuW(m, MF_STRING | if dock_on { MF_CHECKED } else { MF_UNCHECKED }, 5, &HSTRING::from(crate::i18n::tr("Barra delle applicazioni (al posto di quella di Windows)").as_ref()));
     let private = cfg::get().privacy;

@@ -228,7 +228,7 @@ impl Setup {
             Page::Options => {
                 self.header(u, top, "Scegli le opzioni", "Potrai cambiarle quando vuoi dalle Impostazioni.");
                 let rows: [(u32, Ic, &str, &str, bool); 3] = [
-                    (ID_AUTO, Ic::Pill, "Avvia con Windows", "Parte da sola all'accensione del PC", self.autostart),
+                    (ID_AUTO, Ic::Pill, "Avvio con Windows", "Parte da sola all'accensione del PC", self.autostart),
                     (ID_DOCK, Ic::Taskbar, "Barra delle applicazioni", "Al posto di quella di Windows, in basso al centro", self.dock),
                     (ID_DESK, Ic::Computer, "Collegamento sul desktop", "Un'icona per aprire le Impostazioni dal desktop", self.desktop),
                 ];
@@ -259,7 +259,7 @@ impl Setup {
                 let rows: [(Ic, &str, String); 5] = [
                     (if self.all { Ic::Users } else { Ic::User }, "Installata per", if self.all { "Tutti gli utenti".into() } else { "Solo per me".into() }),
                     (Ic::Computer, "Cartella", path),
-                    (Ic::Pill, "Avvia con Windows", yes(self.autostart).into()),
+                    (Ic::Pill, "Avvio con Windows", yes(self.autostart).into()),
                     (Ic::Taskbar, "Barra delle applicazioni", yes(self.dock).into()),
                     (Ic::Computer, "Collegamento sul desktop", yes(self.desktop).into()),
                 ];

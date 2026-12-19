@@ -4806,7 +4806,7 @@ impl App {
         }
         d.fill(x, y, w, h, 18.0, card());
         d.ic(Ic::Mic, 16.0, x + 14.0, y + 14.0, 18.0, 30.0, if v.on { self.accent_c } else { fg() });
-        d.text("Cambia voce", 13.0, 650, x + 40.0, y + 14.0, w - 120.0, 30.0, Al::L, fg());
+        d.text("Cambio voce", 13.0, 650, x + 40.0, y + 14.0, w - 120.0, 30.0, Al::L, fg());
         // interruttore
         let (sx, sy, sw, sh) = (x + w - 14.0 - 44.0, y + 17.0, 44.0, 24.0);
         d.fill(sx, sy, sw, sh, 12.0, if v.on { self.accent_c } else { ink().a(0.2) });
