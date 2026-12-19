@@ -144,6 +144,10 @@ const ORDER: [u32; 8] = [1, 6, 5, 2, 3, 8, 9, 4];
 const TITLES: [&str; 9] = ["Isola", "Barra delle applicazioni", "Generale", "Informazioni", "Widget", "Tema", "Widget", "Aggiornamenti", "Funzionalità"];
 // aggiornamenti
 const T_AUPD: u32 = 2000;
+// monitor: scelta, isola accesa, impostazioni proprie
+const S_MON: u32 = 2500; // 2500..2516
+const T_MISL: u32 = 2520;
+const S_MOWN: u32 = 2521; // 2521..2522
 const B_UCHECK: u32 = 2001;
 const B_UVER: u32 = 2100; // 2100..2400: versioni
 /// colori pronti nel selettore
@@ -185,6 +189,9 @@ impl Row {
 struct Settings {
     page: u32,
     c: Cfg,
+    /// monitor collegati; quale si sta personalizzando (0: tutti)
+    mons: Vec<sys::Mon>,
+    mon_sel: usize,
     scroll: [f32; 10],
     /// dove deve arrivare lo scorrimento (la rotellina sposta questo, il disegno lo raggiunge piano)
     scroll_to: [f32; 10],
@@ -268,6 +275,8 @@ pub fn run() {
     let s = Settings {
         page,
         c: cfg::reload(),
+        mons: sys::monitors(),
+        mon_sel: 0,
         scroll: [0.0; 10],
         scroll_to: [0.0; 10],
         upd_list: None,
@@ -328,6 +337,11 @@ pub fn run() {
     }
     if let Some(p) = std::env::var("DI_PICK").ok().and_then(|v| v.parse::<u8>().ok()) {
         s.open_pick(p);
+    }
+    // prove: monitor già scelto (solo lettura, non si salva niente)
+    if let Some(m) = std::env::var("DI_MON").ok().and_then(|v| v.parse::<usize>().ok()) {
+        s.mon_sel = m.min(s.mons.len());
+        s.apply_mon_scope();
     }
     crate::ui::run(CLASS, Box::new(s));
     // chiudendo le Impostazioni si smette di ascoltarsi (e torna la voce dell'hardware in cuffia)
@@ -490,8 +504,55 @@ impl Settings {
         }
     }
 
-    fn draw_rows(&mut self, u: &mut Ui, x: f32, mut y: f32, w: f32) -> f32 {
-        for (title, rows) in self.rows() {
+    /// Monitor scelto in alto nelle pagine Isola e Tema (None: tutti).
+    fn cur_mon(&self) -> Option<sys::Mon> {
+        if self.mon_sel == 0 || !matches!(self.page, 1 | 6) {
+            return None;
+        }
+        self.mons.get(self.mon_sel - 1).cloned()
+    }
+
+    /// Da qui in poi si leggono e scrivono le impostazioni del monitor scelto (o quelle comuni).
+    fn apply_mon_scope(&mut self) {
+        let m = self.cur_mon();
+        cfg::edit_mon(m.as_ref().map(|m| m.key.as_str()));
+        self.c = cfg::reload();
+    }
+
+    /// Scelta del monitor (solo con più monitor): per ognuno isola accesa o spenta e
+    /// impostazioni proprie o uguali agli altri.
+    fn draw_mon_picker(&mut self, u: &mut Ui, x: f32, mut y: f32, w: f32) -> f32 {
+        if self.mons.len() < 2 {
+            return y;
+        }
+        let mut names: Vec<String> = vec![crate::i18n::tr("Tutti i monitor").into_owned()];
+        names.extend(self.mons.iter().map(|m| m.name.clone()));
+        let opts: Vec<&str> = names.iter().map(|s| s.as_str()).collect();
+        u.segmented(S_MON, Rc::new(x, y, w, 36.0), &opts, self.mon_sel.min(self.mons.len()));
+        y += 36.0 + 8.0;
+        let Some(m) = self.cur_mon() else {
+            u.text("Valgono per i monitor che non hanno impostazioni proprie", 12.5, 400, x, y, w, 18.0, Al::C, MUTED);
+            return y + 18.0 + 18.0;
+        };
+        let own = cfg::mon_custom(&m.key);
+        let rows = vec![(
+            "",
+            vec![
+                Row::Toggle(T_MISL, "Isola su questo monitor", if m.primary { "Monitor principale" } else { "" }, cfg::island_on(&m.key)),
+                Row::Seg(S_MOWN, "Impostazioni", if own { "Solo per questo monitor" } else { "Cambiandone una qui sotto diventano proprie" }, &["Comuni", "Proprie"], own as usize),
+            ],
+        )];
+        y += 8.0;
+        self.draw_groups(u, x, y, w, rows)
+    }
+
+    fn draw_rows(&mut self, u: &mut Ui, x: f32, y: f32, w: f32) -> f32 {
+        let rows = self.rows();
+        self.draw_groups(u, x, y, w, rows)
+    }
+
+    fn draw_groups(&mut self, u: &mut Ui, x: f32, mut y: f32, w: f32, groups: Vec<(&'static str, Vec<Row>)>) -> f32 {
+        for (title, rows) in groups {
             if !title.is_empty() {
                 u.text(title, 11.0, 700, x + 2.0, y, w, 18.0, Al::L, MUTED);
                 y += 24.0;
@@ -708,6 +769,9 @@ impl Screen for Settings {
             n if (GL_MAT..GL_END).contains(&n) && n != GL_OPA => self.glass_click(n),
             n if (NAV..NAV + ORDER.len() as u32).contains(&n) => {
                 self.page = ORDER[(n - NAV) as usize];
+                // la scelta del monitor vale per le pagine Isola e Tema; nelle altre si cambiano
+                // le impostazioni comuni
+                self.apply_mon_scope();
                 if self.page == 8 && self.upd_list.is_none() {
                     self.check_updates();
                 }
@@ -715,6 +779,28 @@ impl Screen for Settings {
                 self.naming = false;
             }
             n if (700..900).contains(&n) => self.theme_click(n, u),
+            n if (S_MON..S_MON + 17).contains(&n) => {
+                self.mon_sel = ((n - S_MON) as usize).min(self.mons.len());
+                self.apply_mon_scope();
+            }
+            T_MISL => {
+                if let Some(m) = self.cur_mon() {
+                    cfg::set_island_on(&m.key, !cfg::island_on(&m.key));
+                    notify();
+                }
+            }
+            n if (S_MOWN..S_MOWN + 2).contains(&n) => {
+                if let Some(m) = self.cur_mon() {
+                    if n == S_MOWN {
+                        // come gli altri: si tolgono le sue impostazioni
+                        cfg::clear_mon(&m.key);
+                    } else {
+                        cfg::save(&self.c);
+                    }
+                    self.c = cfg::reload();
+                    notify();
+                }
+            }
             T_PVIEW => self.set(|c| c.dock_previews = !c.dock_previews),
             T_PWX => self.set(|c| c.pill_weather = !c.pill_weather),
 
@@ -875,6 +961,7 @@ impl Screen for Settings {
         y += 54.0;
         match self.page {
             1 => {
+                y = self.draw_mon_picker(u, x, y, w);
                 // anteprima dal vivo: gli elementi si trascinano per riordinarli
                 self.parts.clear();
                 u.segmented(S_IMODE, Rc::new(x, y, w, 36.0), &["Isola ridotta", "Isola espansa", "Isola piena"], self.imode as usize);
@@ -890,6 +977,7 @@ impl Screen for Settings {
                 y = self.draw_rows(u, x, y, w);
             }
             6 => {
+                y = self.draw_mon_picker(u, x, y, w);
                 self.parts.clear();
                 let pv = Rc::new(x, y, w, PV_H);
                 self.island_preview(u, pv);

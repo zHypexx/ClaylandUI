@@ -28,6 +28,8 @@ COME SI USA
   ai controlli.
 - Clic sull'isola: apre il pannello.
 - Rotellina sull'isola: volume.
+- Con più monitor c'è un'isola su ognuno. In Impostazioni > Isola (e Tema) scegli in alto
+  il monitor: puoi spegnere l'isola lì o darle impostazioni sue.
 - Cerchi ai lati: se hai più cose in corso (musica, timer, altre fonti audio), clic su un
   cerchio per vederla nell'isola.
 - Matita: disegna sullo schermo. Esc chiude, Ctrl+Z annulla, 1-6 colori,

@@ -82,16 +82,29 @@ pub struct Audio {
     en: IMMDeviceEnumerator,
     vol: Option<IAudioEndpointVolume>,
     cb: IAudioEndpointVolumeCallback,
-    _dev_cb: IMMNotificationClient,
+    _dev_cb: Option<IMMNotificationClient>,
+    /// avvisi di volume e dispositivi (solo l'isola principale: le altre ricevono gli eventi da lei)
+    notify: bool,
 }
 
 impl Audio {
     pub fn new() -> Option<Audio> {
+        Self::make(true)
+    }
+
+    /// Per le isole degli altri monitor: comanda il volume ma non si iscrive agli avvisi.
+    pub fn new_quiet() -> Option<Audio> {
+        Self::make(false)
+    }
+
+    fn make(notify: bool) -> Option<Audio> {
         unsafe {
             let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
-            let dev_cb: IMMNotificationClient = DevCb.into();
-            let _ = en.RegisterEndpointNotificationCallback(&dev_cb);
-            let mut a = Audio { en, vol: None, cb: VolCb.into(), _dev_cb: dev_cb };
+            let dev_cb = notify.then(|| -> IMMNotificationClient { DevCb.into() });
+            if let Some(cb) = &dev_cb {
+                let _ = en.RegisterEndpointNotificationCallback(cb);
+            }
+            let mut a = Audio { en, vol: None, cb: VolCb.into(), _dev_cb: dev_cb, notify };
             a.bind();
             Some(a)
         }
@@ -101,11 +114,15 @@ impl Audio {
     pub fn bind(&mut self) {
         unsafe {
             if let Some(v) = self.vol.take() {
-                let _ = v.UnregisterControlChangeNotify(&self.cb);
+                if self.notify {
+                    let _ = v.UnregisterControlChangeNotify(&self.cb);
+                }
             }
             if let Ok(dev) = self.en.GetDefaultAudioEndpoint(eRender, eMultimedia) {
                 if let Ok(v) = dev.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) {
-                    let _ = v.RegisterControlChangeNotify(&self.cb);
+                    if self.notify {
+                        let _ = v.RegisterControlChangeNotify(&self.cb);
+                    }
                     self.vol = Some(v);
                 }
             }

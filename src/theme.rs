@@ -60,7 +60,7 @@ pub fn of(c: &Cfg) -> Pal {
 }
 
 thread_local! {
-    static CACHE: Cell<(u32, Option<Pal>)> = const { Cell::new((0, None)) };
+    static CACHE: Cell<(u32, u64, Option<Pal>)> = const { Cell::new((0, 0, None)) };
 }
 
 thread_local! {
@@ -90,14 +90,15 @@ pub fn pal() -> Pal {
         return glass_pal(dt);
     }
     let g = cfg::generation();
+    let sid = cfg::scope_id();
     CACHE.with(|c| {
-        if let (cg, Some(p)) = c.get() {
-            if cg == g {
+        if let (cg, cs, Some(p)) = c.get() {
+            if cg == g && cs == sid {
                 return p;
             }
         }
         let p = of(&cfg::get());
-        c.set((g, Some(p)));
+        c.set((g, sid, Some(p)));
         p
     })
 }

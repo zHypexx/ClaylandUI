@@ -166,7 +166,7 @@ fn order<const N: usize>(name: &str) -> [u8; N] {
 }
 
 fn order_or<const N: usize>(name: &str, def: [u8; N]) -> [u8; N] {
-    let Some(s) = sys::setting(name) else { return def };
+    let Some(s) = st(name) else { return def };
     let mut seen = [false; N];
     let mut v: Vec<u8> = Vec::with_capacity(N);
     for x in s.split(',').filter_map(|x| x.trim().parse::<u8>().ok()) {
@@ -251,7 +251,7 @@ impl Default for Cfg {
 static CFG: Mutex<Option<Cfg>> = Mutex::new(None);
 
 fn b(name: &str, def: bool) -> bool {
-    match sys::setting(name).as_deref() {
+    match st(name).as_deref() {
         Some("1") => true,
         Some("0") => false,
         _ => def,
@@ -259,7 +259,7 @@ fn b(name: &str, def: bool) -> bool {
 }
 
 fn hex(name: &str, def: u32) -> u32 {
-    sys::setting(name).and_then(|s| u32::from_str_radix(s.trim_start_matches('#'), 16).ok()).filter(|v| *v <= 0xffffff).unwrap_or(def)
+    st(name).and_then(|s| u32::from_str_radix(s.trim_start_matches('#'), 16).ok()).filter(|v| *v <= 0xffffff).unwrap_or(def)
 }
 
 pub const EDGE_TOP: u8 = 0;
@@ -273,7 +273,7 @@ pub fn edge_vertical(e: u8) -> bool {
 }
 
 fn n(name: &str, def: u8, max: u8) -> u8 {
-    sys::setting(name).and_then(|s| s.parse::<u8>().ok()).filter(|v| *v <= max).unwrap_or(def)
+    st(name).and_then(|s| s.parse::<u8>().ok()).filter(|v| *v <= max).unwrap_or(def)
 }
 
 fn read() -> Cfg {
@@ -316,18 +316,18 @@ fn read() -> Cfg {
         quick_order: order("QuickOrder"),
         // elementi nuovi (assenti nell'ordine salvato da una versione vecchia): come da predefinito
         quick_show: {
-            let saved = sys::setting("QuickOrder").map(|s| s.split(',').count()).unwrap_or(N_ITEMS);
-            let mut q = sys::setting("QuickShow").and_then(|s| s.parse::<u32>().ok()).unwrap_or(d.quick_show) & ((1 << N_ITEMS) - 1);
+            let saved = st("QuickOrder").map(|s| s.split(',').count()).unwrap_or(N_ITEMS);
+            let mut q = st("QuickShow").and_then(|s| s.parse::<u32>().ok()).unwrap_or(d.quick_show) & ((1 << N_ITEMS) - 1);
             for i in saved..N_ITEMS {
                 q = (q & !(1 << i)) | (d.quick_show & (1 << i));
             }
             q
         },
         panel_order: order_or("PanelOrder", PANEL_DEFAULT),
-        panel_show: match sys::setting("PanelShow").and_then(|s| s.parse::<u32>().ok()) {
+        panel_show: match st("PanelShow").and_then(|s| s.parse::<u32>().ok()) {
             Some(v) => {
                 // elementi nuovi (assenti nell'ordine salvato): accesi
-                let saved = sys::setting("PanelOrder").map(|s| s.split(',').count()).unwrap_or(N_ITEMS);
+                let saved = st("PanelOrder").map(|s| s.split(',').count()).unwrap_or(N_ITEMS);
                 let mut v = v & ((1 << N_ITEMS) - 1);
                 for i in saved..N_ITEMS {
                     v |= 1 << i;
@@ -366,74 +366,215 @@ fn read() -> Cfg {
 
 pub fn save(c: &Cfg) {
     let bs = |v: bool| if v { "1" } else { "0" };
-    sys::set_setting("Accent", &c.accent.to_string());
-    sys::set_setting("IslandSize", &c.island_size.to_string());
-    sys::set_setting("IslandAnim", &c.island_anim.to_string());
-    sys::set_setting("IslandEdge", &c.island_edge.to_string());
-    sys::set_setting("DockEdge", &c.dock_edge.to_string());
-    sys::set_setting("IslandBarPos", &c.island_bar_pos.to_string());
-    sys::set_setting("MergeStyle", &c.merge_style.to_string());
-    sys::set_setting("DockRound", &c.dock_round.to_string());
-    sys::set_setting("Language", &c.ui_lang.to_string());
+    put("Accent", &c.accent.to_string());
+    put("IslandSize", &c.island_size.to_string());
+    put("IslandAnim", &c.island_anim.to_string());
+    put("IslandEdge", &c.island_edge.to_string());
+    put("DockEdge", &c.dock_edge.to_string());
+    put("IslandBarPos", &c.island_bar_pos.to_string());
+    put("MergeStyle", &c.merge_style.to_string());
+    put("DockRound", &c.dock_round.to_string());
+    put("Language", &c.ui_lang.to_string());
     crate::i18n::apply(c.ui_lang);
-    sys::set_setting("IslandTrigger", &c.island_trigger.to_string());
-    sys::set_setting("ShowEq", bs(c.show_eq));
-    sys::set_setting("ShowNet", bs(c.show_net));
-    sys::set_setting("ShowBt", bs(c.show_bt));
-    sys::set_setting("ShowBattery", bs(c.show_battery));
-    sys::set_setting("ShowLang", bs(c.show_lang));
-    sys::set_setting("OsdVolume", bs(c.osd_volume));
-    sys::set_setting("OsdConn", bs(c.osd_conn));
-    sys::set_setting("HideFullscreen", bs(c.hide_fullscreen));
-    sys::set_setting("Dock", bs(c.dock));
-    sys::set_setting("DockSize", &c.dock_size.to_string());
-    sys::set_setting("DockHide", &c.dock_hide.to_string());
-    sys::set_setting("DockBg", &c.dock_bg.to_string());
-    sys::set_setting("DockStart", bs(c.dock_start));
-    sys::set_setting("DockDesktop", bs(c.dock_desktop));
-    sys::set_setting("DockTrash", bs(c.dock_trash));
-    sys::set_setting("DockCounter", bs(c.dock_counter));
-    sys::set_setting("DockPreviews", bs(c.dock_previews));
-    sys::set_setting("PillWeather", bs(c.pill_weather));
-    sys::set_setting("PillSys", bs(c.pill_sys));
-    sys::set_setting("SideBubbles", bs(c.side_bubbles));
-    sys::set_setting("Privacy", bs(c.privacy));
-    sys::set_setting("NascondiInCondivisione", bs(c.capture_hide));
-    sys::set_setting("AutoUpdate", bs(c.auto_update));
-    sys::set_setting("PillOrder", &order_str(&c.pill_order));
-    sys::set_setting("QuickOrder", &order_str(&c.quick_order));
-    sys::set_setting("QuickShow", &c.quick_show.to_string());
-    sys::set_setting("PanelOrder", &order_str(&c.panel_order));
-    sys::set_setting("PanelShow", &c.panel_show.to_string());
-    sys::set_setting("Theme", &c.theme.to_string());
-    sys::set_setting("ThemeBg", &format!("{:06x}", c.c_bg));
-    sys::set_setting("ThemeFg", &format!("{:06x}", c.c_fg));
-    sys::set_setting("ThemeCard", &format!("{:06x}", c.c_card));
-    sys::set_setting("Opacity", &c.opacity.to_string());
-    sys::set_setting("AccentRgb", &format!("{:06x}", c.accent_rgb));
-    sys::set_setting("Glass", bs(c.glass));
-    sys::set_setting("GlassTintOn", bs(c.glass_tint_on));
-    sys::set_setting("GlassTint", &format!("{:06x}", c.glass_tint));
-    sys::set_setting("GlassTintA", &c.glass_tint_a.to_string());
-    sys::set_setting("GlassBlur", &c.glass_blur.to_string());
-    sys::set_setting("GlassLens", &c.glass_lens.to_string());
-    sys::set_setting("GlassText", &c.glass_text.to_string());
-    *CFG.lock().unwrap() = Some(*c);
+    put("IslandTrigger", &c.island_trigger.to_string());
+    put("ShowEq", bs(c.show_eq));
+    put("ShowNet", bs(c.show_net));
+    put("ShowBt", bs(c.show_bt));
+    put("ShowBattery", bs(c.show_battery));
+    put("ShowLang", bs(c.show_lang));
+    put("OsdVolume", bs(c.osd_volume));
+    put("OsdConn", bs(c.osd_conn));
+    put("HideFullscreen", bs(c.hide_fullscreen));
+    put("Dock", bs(c.dock));
+    put("DockSize", &c.dock_size.to_string());
+    put("DockHide", &c.dock_hide.to_string());
+    put("DockBg", &c.dock_bg.to_string());
+    put("DockStart", bs(c.dock_start));
+    put("DockDesktop", bs(c.dock_desktop));
+    put("DockTrash", bs(c.dock_trash));
+    put("DockCounter", bs(c.dock_counter));
+    put("DockPreviews", bs(c.dock_previews));
+    put("PillWeather", bs(c.pill_weather));
+    put("PillSys", bs(c.pill_sys));
+    put("SideBubbles", bs(c.side_bubbles));
+    put("Privacy", bs(c.privacy));
+    put("NascondiInCondivisione", bs(c.capture_hide));
+    put("AutoUpdate", bs(c.auto_update));
+    put("PillOrder", &order_str(&c.pill_order));
+    put("QuickOrder", &order_str(&c.quick_order));
+    put("QuickShow", &c.quick_show.to_string());
+    put("PanelOrder", &order_str(&c.panel_order));
+    put("PanelShow", &c.panel_show.to_string());
+    put("Theme", &c.theme.to_string());
+    put("ThemeBg", &format!("{:06x}", c.c_bg));
+    put("ThemeFg", &format!("{:06x}", c.c_fg));
+    put("ThemeCard", &format!("{:06x}", c.c_card));
+    put("Opacity", &c.opacity.to_string());
+    put("AccentRgb", &format!("{:06x}", c.accent_rgb));
+    put("Glass", bs(c.glass));
+    put("GlassTintOn", bs(c.glass_tint_on));
+    put("GlassTint", &format!("{:06x}", c.glass_tint));
+    put("GlassTintA", &c.glass_tint_a.to_string());
+    put("GlassBlur", &c.glass_blur.to_string());
+    put("GlassLens", &c.glass_lens.to_string());
+    put("GlassText", &c.glass_text.to_string());
+    match scope() {
+        None => *CFG.lock().unwrap() = Some(*c),
+        Some(p) => {
+            put(&format!("{p}Custom"), "1");
+            MON.lock().unwrap().clear();
+            CUSTOM.lock().unwrap().clear();
+        }
+    }
     GEN.fetch_add(1, Ordering::Relaxed);
 }
 
-/// Impostazioni correnti (lette dal registro la prima volta).
+/// Impostazioni correnti (lette dal registro la prima volta). Dentro `with_mon` sono quelle
+/// di quel monitor, se ne ha di sue.
 pub fn get() -> Cfg {
+    if let Some(p) = scope() {
+        let mut m = MON.lock().unwrap();
+        return *m.entry(p).or_insert_with(read);
+    }
     let mut g = CFG.lock().unwrap();
     *g.get_or_insert_with(read)
 }
 
 /// Rilegge dal registro (dopo un avviso della finestra Impostazioni).
 pub fn reload() -> Cfg {
-    let c = read();
+    MON.lock().unwrap().clear();
+    CUSTOM.lock().unwrap().clear();
+    let c = SCOPE.with(|sc| {
+        let old = sc.borrow_mut().take();
+        let c = read();
+        *sc.borrow_mut() = old;
+        c
+    });
     *CFG.lock().unwrap() = Some(c);
     GEN.fetch_add(1, Ordering::Relaxed);
-    c
+    if scope().is_some() {
+        get()
+    } else {
+        c
+    }
+}
+
+// ---------- impostazioni per monitor ----------
+//
+// Ogni monitor può avere impostazioni sue per l'isola (e il suo aspetto). Si salvano accanto a
+// quelle comuni con un prefisso ("Mon1a2b3c4d.IslandSize"); quelle che non ha seguono le comuni.
+
+/// Impostazioni che un monitor può avere sue.
+const PER_MON: &[&str] = &[
+    "IslandSize", "IslandAnim", "IslandEdge", "IslandBarPos", "MergeStyle", "IslandTrigger", "ShowEq", "ShowNet", "ShowBt", "ShowBattery", "ShowLang", "OsdVolume", "OsdConn", "HideFullscreen",
+    "PillWeather", "PillSys", "SideBubbles", "PillOrder", "QuickOrder", "QuickShow", "PanelOrder", "PanelShow", "Theme", "ThemeBg", "ThemeFg", "ThemeCard", "Opacity", "Accent", "AccentRgb", "Glass",
+    "GlassTintOn", "GlassTint", "GlassTintA", "GlassBlur", "GlassLens", "GlassText",
+];
+
+thread_local! {
+    /// prefisso del monitor di cui si leggono o scrivono le impostazioni
+    static SCOPE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+/// impostazioni lette per ogni monitor che ne ha di sue (per prefisso)
+static MON: Mutex<Option<std::collections::HashMap<String, Cfg>>> = Mutex::new(None);
+/// quali monitor hanno impostazioni loro (per prefisso)
+static CUSTOM: Mutex<Option<std::collections::HashMap<String, bool>>> = Mutex::new(None);
+
+trait Cache<V> {
+    fn clear(&mut self);
+    fn entry(&mut self, k: String) -> std::collections::hash_map::Entry<'_, String, V>;
+}
+impl<V> Cache<V> for Option<std::collections::HashMap<String, V>> {
+    fn clear(&mut self) {
+        *self = None;
+    }
+    fn entry(&mut self, k: String) -> std::collections::hash_map::Entry<'_, String, V> {
+        self.get_or_insert_with(Default::default).entry(k)
+    }
+}
+
+fn scope() -> Option<String> {
+    SCOPE.with(|s| s.borrow().clone())
+}
+
+/// Numero che cambia col monitor in uso (per le cache dei colori).
+pub fn scope_id() -> u64 {
+    SCOPE.with(|s| s.borrow().as_deref().map(fnv).unwrap_or(0))
+}
+
+fn fnv(s: &str) -> u64 {
+    s.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3))
+}
+
+/// Prefisso delle impostazioni di un monitor (dalla sua identità, vedi `sys::Mon::key`).
+pub fn mon_prefix(key: &str) -> String {
+    format!("Mon{:08x}.", fnv(key) as u32)
+}
+
+/// Lettura che tiene conto del monitor: prima la sua impostazione, poi quella comune.
+fn st(name: &str) -> Option<String> {
+    match scope() {
+        Some(p) if PER_MON.contains(&name) => sys::setting(&format!("{p}{name}")).or_else(|| sys::setting(name)),
+        _ => sys::setting(name),
+    }
+}
+
+/// Scrittura che tiene conto del monitor (le impostazioni comuni restano comuni).
+fn put(name: &str, v: &str) {
+    match scope() {
+        Some(p) if PER_MON.contains(&name) => sys::set_setting(&format!("{p}{name}"), v),
+        _ => sys::set_setting(name, v),
+    }
+}
+
+/// Il monitor ha impostazioni sue?
+pub fn mon_custom(key: &str) -> bool {
+    let p = mon_prefix(key);
+    *CUSTOM.lock().unwrap().entry(p.clone()).or_insert_with(|| sys::setting(&format!("{p}Custom")).as_deref() == Some("1"))
+}
+
+/// L'isola si vede su questo monitor? (si può spegnere monitor per monitor)
+pub fn island_on(key: &str) -> bool {
+    sys::setting(&format!("{}Island", mon_prefix(key))).as_deref() != Some("0")
+}
+
+pub fn set_island_on(key: &str, on: bool) {
+    sys::set_setting(&format!("{}Island", mon_prefix(key)), if on { "1" } else { "0" });
+}
+
+/// Esegue `f` con le impostazioni del monitor `key` (quelle comuni se non ne ha di sue).
+pub fn with_mon<R>(key: Option<&str>, f: impl FnOnce() -> R) -> R {
+    let p = key.filter(|k| mon_custom(k)).map(mon_prefix);
+    with_prefix(p, f)
+}
+
+fn with_prefix<R>(p: Option<String>, f: impl FnOnce() -> R) -> R {
+    let old = SCOPE.with(|s| std::mem::replace(&mut *s.borrow_mut(), p));
+    let r = f();
+    SCOPE.with(|s| *s.borrow_mut() = old);
+    r
+}
+
+/// Impostazioni del monitor `key`.
+pub fn for_mon(key: &str) -> Cfg {
+    with_mon(Some(key), get)
+}
+
+/// Finestra Impostazioni: da qui in poi si leggono e scrivono le impostazioni di questo monitor
+/// (None: quelle comuni).
+pub fn edit_mon(key: Option<&str>) {
+    SCOPE.with(|s| *s.borrow_mut() = key.map(mon_prefix));
+}
+
+/// Toglie le impostazioni proprie di un monitor: torna a seguire quelle comuni.
+pub fn clear_mon(key: &str) {
+    let p = mon_prefix(key);
+    for n in PER_MON.iter().chain(["Custom"].iter()) {
+        sys::delete_setting(&format!("{p}{n}"));
+    }
+    MON.lock().unwrap().clear();
+    CUSTOM.lock().unwrap().clear();
+    GEN.fetch_add(1, Ordering::Relaxed);
 }
 
 static GEN: AtomicU32 = AtomicU32::new(1);

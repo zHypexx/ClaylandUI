@@ -1,6 +1,7 @@
 //! Funzioni di sistema: ora, lingua della tastiera, batteria, finestre a schermo intero,
 //! avvio con Windows, installazione e disinstallazione.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use windows::core::*;
@@ -131,6 +132,117 @@ pub fn primary_monitor() -> (HMONITOR, RECT) {
         let _ = GetMonitorInfoW(m, &mut mi);
         (m, mi.rcMonitor)
     }
+}
+
+/// Un monitor collegato.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mon {
+    pub hmon: isize,
+    pub rect: RECT,
+    /// identità che resta uguale fra un avvio e l'altro (percorso del dispositivo del monitor)
+    pub key: String,
+    /// nome da mostrare (es. "MAG 242F")
+    pub name: String,
+    pub primary: bool,
+}
+
+/// Monitor collegati, il principale per primo, poi da sinistra a destra.
+pub fn monitors() -> Vec<Mon> {
+    use windows::Win32::Devices::Display::*;
+    unsafe extern "system" fn cb(m: HMONITOR, _: HDC, _: *mut RECT, lp: LPARAM) -> BOOL {
+        let v = &mut *(lp.0 as *mut Vec<(isize, RECT, String, bool)>);
+        let mut mi = MONITORINFOEXW::default();
+        mi.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+        if GetMonitorInfoW(m, &mut mi.monitorInfo).as_bool() {
+            let n = mi.szDevice.iter().position(|c| *c == 0).unwrap_or(mi.szDevice.len());
+            v.push((m.0 as isize, mi.monitorInfo.rcMonitor, String::from_utf16_lossy(&mi.szDevice[..n]), mi.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0));
+        }
+        TRUE
+    }
+    let mut raw: Vec<(isize, RECT, String, bool)> = Vec::new();
+    unsafe {
+        let _ = EnumDisplayMonitors(HDC::default(), None, Some(cb), LPARAM(&mut raw as *mut _ as isize));
+    }
+    // nome e identità del monitor fisico collegato a ogni uscita (\\.\DISPLAYn)
+    let mut info: HashMap<String, (String, String)> = HashMap::new();
+    unsafe {
+        let (mut np, mut nm) = (0u32, 0u32);
+        if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut np, &mut nm) == ERROR_SUCCESS {
+            let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); np as usize];
+            let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); nm as usize];
+            if QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &mut np, paths.as_mut_ptr(), &mut nm, modes.as_mut_ptr(), None) == ERROR_SUCCESS {
+                for p in paths.iter().take(np as usize) {
+                    let mut src = DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();
+                    src.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+                    src.header.size = std::mem::size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32;
+                    src.header.adapterId = p.sourceInfo.adapterId;
+                    src.header.id = p.sourceInfo.id;
+                    if DisplayConfigGetDeviceInfo(&mut src.header) != 0 {
+                        continue;
+                    }
+                    let mut tgt = DISPLAYCONFIG_TARGET_DEVICE_NAME::default();
+                    tgt.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
+                    tgt.header.size = std::mem::size_of::<DISPLAYCONFIG_TARGET_DEVICE_NAME>() as u32;
+                    tgt.header.adapterId = p.targetInfo.adapterId;
+                    tgt.header.id = p.targetInfo.id;
+                    if DisplayConfigGetDeviceInfo(&mut tgt.header) != 0 {
+                        continue;
+                    }
+                    let w = |s: &[u16]| String::from_utf16_lossy(&s[..s.iter().position(|c| *c == 0).unwrap_or(s.len())]);
+                    info.insert(w(&src.viewGdiDeviceName), (w(&tgt.monitorDevicePath), w(&tgt.monitorFriendlyDeviceName)));
+                }
+            }
+        }
+    }
+    let mut out: Vec<Mon> = raw
+        .into_iter()
+        .map(|(h, rect, dev, primary)| {
+            let (key, name) = info.get(&dev).cloned().unwrap_or_default();
+            Mon { hmon: h, rect, key: if key.is_empty() { dev.clone() } else { key.to_lowercase() }, name, primary }
+        })
+        .collect();
+    out.sort_by_key(|m| (!m.primary, m.rect.left, m.rect.top));
+    // nomi mancanti o uguali (due monitor dello stesso modello): si numerano
+    for i in 0..out.len() {
+        let same = out.iter().filter(|m| m.name == out[i].name).count() > 1;
+        if out[i].name.trim().is_empty() || same {
+            out[i].name = format!("Monitor {}", i + 1);
+        }
+    }
+    out
+}
+
+static MONS: std::sync::Mutex<Vec<Mon>> = std::sync::Mutex::new(Vec::new());
+
+/// Monitor dell'isola con questa identità: maniglia e rettangolo attuali.
+pub fn monitor_by_key(key: &str) -> Option<(HMONITOR, RECT)> {
+    for attempt in 0..2 {
+        if attempt == 1 {
+            *MONS.lock().unwrap() = monitors();
+        }
+        let hit = MONS.lock().unwrap().iter().find(|m| m.key == key).map(|m| m.hmon);
+        if let Some(h) = hit {
+            let m = HMONITOR(h as *mut _);
+            let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+            if unsafe { GetMonitorInfoW(m, &mut mi) }.as_bool() {
+                return Some((m, mi.rcMonitor));
+            }
+        }
+    }
+    None
+}
+
+/// Identità del monitor (vedi `Mon::key`), dalla sua maniglia.
+pub fn monitor_key(h: HMONITOR) -> Option<String> {
+    for attempt in 0..2 {
+        if attempt == 1 {
+            *MONS.lock().unwrap() = monitors();
+        }
+        if let Some(k) = MONS.lock().unwrap().iter().find(|m| m.hmon == h.0 as isize).map(|m| m.key.clone()) {
+            return Some(k);
+        }
+    }
+    None
 }
 
 /// Area di lavoro del monitor (senza la barra di Windows).

@@ -12,6 +12,8 @@ Tutto quello che il programma sa fare. Questo file si vede anche dentro il progr
 - **Barrette della musica**: si muovono accanto all'ora mentre ascolti.
 - **Avvisi**: volume che cambia, internet perso o tornato, cuffie e dispositivi Bluetooth collegati.
 - **Schermo intero e giochi**: nei video si nasconde e torna col mouse sul bordo (dopo il tempo scelto); nei giochi resta nascosta per non rubare il mouse.
+- **Un'isola per ogni monitor**: con più monitor l'isola compare su tutti; si può spegnere monitor per monitor (Impostazioni › Isola, scelta del monitor in alto).
+- **Impostazioni per monitor**: ogni monitor può avere le sue impostazioni dell'isola e del tema (grandezza, bordo, animazione, elementi e ordine, colori, liquid glass…); quelle che non cambi restano le comuni. Musica, volume, rete e Bluetooth si leggono una volta sola per tutte le isole.
 
 ## Elementi dell'isola
 - **Musica**: play e pausa, avanti, indietro, barra del brano, casuale e ripeti; con più fonti (Spotify, YouTube…) scegli quale controllare.

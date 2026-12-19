@@ -4,7 +4,6 @@
 use crate::theme::{bg, card, fg, ink, muted};
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -24,7 +23,7 @@ use crate::media::{MediaState, ART_PX};
 use crate::net::NetState;
 use crate::svg::Ic;
 use crate::sys::{self, Clock};
-use crate::{job, Ev, Job, EV_PENDING, WM_APP_FRAME};
+use crate::{job, Ev, Job, WM_APP_FRAME};
 
 pub const WIN_W: f32 = 540.0;
 pub const WIN_H: f32 = 720.0;
@@ -358,7 +357,12 @@ pub struct App {
     scale: f32,
     mon: HMONITOR,
     mon_rect: RECT,
-    rx: Receiver<Ev>,
+    /// identità del monitor dell'isola (vedi `sys::Mon::key`)
+    mon_key: String,
+    /// isola del monitor principale (icona, tasti rapidi, avvisi di sistema)
+    main: bool,
+    /// spenta su questo monitor dalle Impostazioni
+    off: bool,
     t0: Instant,
 
     mode: Mode,
@@ -497,9 +501,9 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(hwnd: HWND, rx: Receiver<Ev>) -> App {
-        let (mon, mon_rect) = sys::primary_monitor();
-        let audio = Audio::new();
+    pub fn new(hwnd: HWND, mon_key: String, main: bool, share: Option<&App>) -> App {
+        let (mon, mon_rect) = if main { sys::primary_monitor() } else { sys::monitor_by_key(&mon_key).unwrap_or_else(sys::primary_monitor) };
+        let audio = if main { Audio::new() } else { Audio::new_quiet() };
         let (vol, muted) = audio.as_ref().map(|a| a.get()).unwrap_or((0.0, false));
         let out_dev = audio.as_ref().map(|a| a.default_device(false)).unwrap_or_default();
         let in_dev = audio.as_ref().map(|a| a.default_device(true)).unwrap_or_default();
@@ -512,7 +516,9 @@ impl App {
             scale: 1.0,
             mon,
             mon_rect,
-            rx,
+            mon_key,
+            main,
+            off: false,
             t0: Instant::now(),
             mode: Mode::Compact,
             panel: Panel::None,
@@ -567,7 +573,7 @@ impl App {
             dev_list: Vec::new(),
             net: crate::net::query(),
             net_ready: true,
-            bt: Bt::new(),
+            bt: share.map(|a| a.bt.share()).unwrap_or_else(Bt::new),
             bt_list: Vec::new(),
             bt_known: HashMap::new(),
             bt_quiet_until: 4.0,
@@ -619,21 +625,81 @@ impl App {
             snap_req: false,
             bench: Vec::new(),
         };
+        if let Some(a) = share {
+            // dati già letti dall'isola principale: si parte da quelli
+            app.media = a.media.clone();
+            app.art_ptr = 0;
+            app.weather = a.weather.clone();
+            app.bt_list = a.bt_list.clone();
+            app.wifi = a.wifi.clone();
+            app.tray = a.tray.clone();
+            app.radio = a.radio;
+            app.has_wifi = a.has_wifi;
+            app.net = a.net.clone();
+            app.ping = a.ping;
+            app.bt_known = a.bt_known.clone();
+        }
         app.reposition();
         app
+    }
+
+    pub fn hwnd(&self) -> HWND {
+        self.hwnd
+    }
+    pub fn is_main(&self) -> bool {
+        self.main
+    }
+    pub fn mon_key(&self) -> &str {
+        &self.mon_key
+    }
+    pub fn hmon(&self) -> HMONITOR {
+        self.mon
+    }
+
+    /// Il monitor principale è cambiato: l'isola principale prende le sue impostazioni.
+    pub fn set_mon_key(&mut self, key: &str) {
+        if self.mon_key != key {
+            self.mon_key = key.to_string();
+            self.reposition();
+            self.request_frame();
+        }
+    }
+
+    /// Isola spenta (o riaccesa) su questo monitor dalle Impostazioni.
+    pub fn set_off(&mut self, off: bool) {
+        if self.off != off {
+            self.off = off;
+            self.update_visibility();
+            self.request_frame();
+        }
+    }
+
+    /// L'isola di un monitor che non c'è più: si fermano i suoi timer e il vetro.
+    pub fn shutdown(&mut self) {
+        unsafe {
+            for t in 1..64 {
+                let _ = KillTimer(self.hwnd, t);
+            }
+        }
+        crate::glass::untrack(self.hwnd);
+        self.g = None;
     }
 
     pub fn start(&mut self) {
         unsafe {
             SetTimer(self.hwnd, T_CLOCK, self.clock.secs_to_next_minute * 1000 + 30, None);
             SetTimer(self.hwnd, T_POLL, 1000, None);
-            self.bt_hci = crate::bt::Hci::register(self.hwnd);
+            if self.main {
+                self.bt_hci = crate::bt::Hci::register(self.hwnd);
+            }
             if self.selftest.is_some() {
                 SetTimer(self.hwnd, T_SELFTEST, std::env::var("DI_WAIT").ok().and_then(|v| v.parse().ok()).unwrap_or(14000), None);
             }
         }
-        crate::net::watch();
-        crate::weather::start();
+        if self.main {
+            crate::net::watch();
+            crate::weather::start();
+        }
         self.weather = crate::weather::get();
         self.sysmon.sample();
         if self.selftest.is_some() {
@@ -744,7 +810,7 @@ impl App {
     /// Posizione della finestra, ancora lungo il bordo e posto nella barra. La finestra si sposta
     /// solo se serve davvero. Vero se è cambiato qualcosa.
     fn place(&mut self) -> bool {
-        let (mon, rect) = sys::primary_monitor();
+        let (mon, rect) = if self.main { sys::primary_monitor() } else { sys::monitor_by_key(&self.mon_key).unwrap_or((self.mon, self.mon_rect)) };
         self.mon = mon;
         self.mon_rect = rect;
         let dpi = unsafe { GetDpiForWindow(self.hwnd) }.max(96);
@@ -756,7 +822,7 @@ impl App {
         let side = iside();
         // senza la nostra barra, in basso e sui lati si resta fuori dalla barra di Windows
         let area = if e != EDGE_TOP && !crate::cfg::get().dock { sys::work_area(mon).unwrap_or(rect) } else { rect };
-        let slot = if crate::dock::merged() { crate::dock::slot() } else { None };
+        let slot = if crate::dock::merged() { crate::dock::slot_for(self.mon) } else { None };
         // centro lungo il bordo (pixel schermo): il posto nella barra, o il centro dello schermo
         let ac = match slot {
             Some(sl) if side => (sl.rect.top + sl.rect.bottom) / 2,
@@ -1016,6 +1082,9 @@ impl App {
     }
 
     fn visible_wanted(&self) -> bool {
+        if self.off {
+            return false;
+        }
         if self.covered && self.game {
             // nel gioco niente isola (nemmeno volume o avvisi): ruberebbe il mouse
             return false;
@@ -1278,7 +1347,8 @@ impl App {
     fn update_region(&self) {
         // stessa forma del fotogramma prima: niente da rifare (SetWindowRgn costa e fa scattare)
         thread_local!(static LAST: std::cell::RefCell<Vec<i32>> = const { std::cell::RefCell::new(Vec::new()) });
-        let key = self.region_key();
+        let mut key = self.region_key();
+        key.push(self.hwnd.0 as isize as i32);
         if LAST.with(|l| std::mem::replace(&mut *l.borrow_mut(), key.clone()) == key) {
             return;
         }
@@ -1457,7 +1527,7 @@ impl App {
             };
             // la barra si rifà subito (stesso fotogramma) e l'isola si rimette al suo posto: niente
             // scatti tra le due
-            if crate::dock::set_island_len(len * crate::cfg::island_scale()) {
+            if crate::dock::set_island_len(self.mon, len * crate::cfg::island_scale()) {
                 self.place();
             }
         }
@@ -1477,7 +1547,7 @@ impl App {
         };
         self.gl = if glass_on && !bare { Some(self.glass_shapes(fade, ap)) } else { None };
         self.gl_used = glassed;
-        let bar_dark = if (bare || self.pops()) && glass_on { crate::dock::slot().and_then(|sl| crate::glass::dark_text(HWND(sl.hwnd as *mut _))) } else { None };
+        let bar_dark = if (bare || self.pops()) && glass_on { crate::dock::slot_for(self.mon).and_then(|sl| crate::glass::dark_text(HWND(sl.hwnd as *mut _))) } else { None };
         crate::theme::set_glass(if glassed { crate::glass::dark_text(self.hwnd) } else { bar_dark });
         g.begin();
         if self.window_shown && fade {
@@ -2651,12 +2721,6 @@ impl App {
 
     pub fn handle(&mut self, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         match msg {
-            crate::WM_APP_EV => {
-                EV_PENDING.store(false, std::sync::atomic::Ordering::Release);
-                while let Ok(ev) = self.rx.try_recv() {
-                    self.on_event(ev);
-                }
-            }
             WM_APP_FRAME => self.on_frame(),
             crate::WM_APP_CHECK => {
                 self.check_cover();
@@ -2725,6 +2789,9 @@ impl App {
             WM_DISPLAYCHANGE | WM_DPICHANGED => self.reposition(),
             WM_DEVICECHANGE => {
                 const DBT_DEVNODES_CHANGED: usize = 7;
+                if !self.main {
+                    return Some(LRESULT(1));
+                }
                 if wp.0 == DBT_DEVNODES_CHANGED {
                     // chiavetta Bluetooth (ri)attaccata: ci si iscrive di nuovo agli avvisi
                     if self.bt_hci.is_none() {
@@ -2774,7 +2841,10 @@ impl App {
                 }
             }
             crate::dock::WM_ISLAND_REVEAL => {
-                // la barra unita è comparsa dal bordo: compare anche l'isola
+                // la barra unita è comparsa dal bordo: compare anche l'isola (del suo monitor)
+                if wp.0 != 0 && wp.0 as isize != self.mon.0 as isize {
+                    return Some(LRESULT(0));
+                }
                 if self.covered && !self.revealed && !(self.game) && !sys::in_game() {
                     self.edge_n = 0;
                     self.revealed = true;
@@ -2833,7 +2903,7 @@ impl App {
         Some(LRESULT(0))
     }
 
-    fn on_event(&mut self, ev: Ev) {
+    pub fn on_event(&mut self, ev: Ev) {
         match ev {
             Ev::Media(_) if self.selftest.is_some() && std::env::var("DI_FAKE_MEDIA").is_ok() => {}
             Ev::Media(m) => {
@@ -3004,7 +3074,7 @@ impl App {
                 let had = self.radio;
                 self.radio = r;
                 if had != r {
-                    if r.is_some() && self.bt_hci.is_none() {
+                    if self.main && r.is_some() && self.bt_hci.is_none() {
                         self.bt_hci = crate::bt::Hci::register(self.hwnd);
                     }
                     if had.is_some() {
@@ -3293,7 +3363,7 @@ impl App {
                     }
                     if crate::dock::merged() {
                         // unite: compare anche la barra
-                        crate::dock::reveal_with_island();
+                        crate::dock::reveal_with_island(self.mon);
                     }
                 }
             }
@@ -3312,7 +3382,7 @@ impl App {
                     // si sta scrivendo: l'isola resta aperta finché ha la tastiera
                     return;
                 }
-                if !self.hovered && crate::dock::merged() && crate::dock::cursor_near() {
+                if !self.hovered && crate::dock::merged() && crate::dock::cursor_near(self.mon) {
                     // unita alla barra: resta finché il cursore è sulla barra o sul bordo
                     unsafe {
                         SetTimer(self.hwnd, T_LEAVE, 500, None);
@@ -4976,7 +5046,9 @@ impl App {
             self.request_frame();
             return;
         }
-        self.tr.seq += 1;
+        // numero unico fra tutte le isole: la risposta arriva a tutte, la prende solo questa
+        static TR_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        self.tr.seq = TR_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.tr.busy = true;
         self.tr.err.clear();
         let (seq, from, to) = (self.tr.seq, self.tr.from, self.tr.to);

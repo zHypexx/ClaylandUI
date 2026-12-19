@@ -91,6 +91,7 @@ unsafe fn tray_icon(hwnd: HWND, add: bool) {
 }
 
 /// Eventi dai thread di sistema verso l'interfaccia.
+#[derive(Clone)]
 pub enum Ev {
     Media(media::MediaState),
     Volume { vol: f32, muted: bool, external: bool },
@@ -127,8 +128,121 @@ static EV_TX: OnceLock<Sender<Ev>> = OnceLock::new();
 static JOB_TX: OnceLock<Sender<Job>> = OnceLock::new();
 pub static EV_PENDING: AtomicBool = AtomicBool::new(false);
 
+/// Un'isola per monitor: la prima è quella del monitor principale (finestra `HWND_MAIN`).
+type AppRef = std::rc::Rc<RefCell<app::App>>;
 thread_local! {
-    static APP: RefCell<Option<app::App>> = const { RefCell::new(None) };
+    static APPS: RefCell<Vec<(isize, AppRef)>> = const { RefCell::new(Vec::new()) };
+    static EV_RX: RefCell<Option<Receiver<Ev>>> = const { RefCell::new(None) };
+    /// eventi arrivati ma non ancora consegnati a tutte le isole
+    static EV_WAIT: RefCell<Vec<Ev>> = const { RefCell::new(Vec::new()) };
+}
+/// Classe delle finestre delle isole sugli altri monitor (diversa da quella principale, che
+/// Impostazioni e aggiornamento cercano per nome).
+const CLASS_EXTRA: PCWSTR = w!("ClaylandUIExtra");
+/// All'isola principale: rifare l'elenco delle isole (monitor o impostazioni cambiati).
+const WM_APP_MONS: u32 = WM_APP + 6;
+
+fn app_for(hwnd: HWND) -> Option<AppRef> {
+    APPS.with(|a| a.borrow().iter().find(|(h, _)| *h == hwnd.0 as isize).map(|(_, r)| r.clone()))
+}
+
+/// Finestra dell'isola che sta sul monitor `hmon`.
+pub fn island_on_monitor(hmon: isize) -> Option<HWND> {
+    APPS.with(|a| a.borrow().iter().find(|(_, r)| r.try_borrow().map(|r| r.hmon().0 as isize == hmon).unwrap_or(false)).map(|(h, _)| HWND(*h as *mut _)))
+}
+
+fn all_apps() -> Vec<AppRef> {
+    APPS.with(|a| a.borrow().iter().map(|(_, r)| r.clone()).collect())
+}
+
+/// Consegna gli eventi in arrivo a tutte le isole (quelli dell'analisi solo a quella su cui si
+/// è trascinato il file). Se un'isola è occupata si riprova dopo, senza perderne.
+fn deliver_events() {
+    EV_PENDING.store(false, Ordering::Release);
+    EV_RX.with(|rx| {
+        if let Some(rx) = rx.borrow().as_ref() {
+            EV_WAIT.with(|w| w.borrow_mut().extend(rx.try_iter()));
+        }
+    });
+    let apps = all_apps();
+    let mut guards = Vec::with_capacity(apps.len());
+    for a in &apps {
+        match a.try_borrow_mut() {
+            Ok(g) => guards.push(g),
+            Err(_) => {
+                unsafe {
+                    let _ = PostMessageW(main_hwnd(), WM_APP_EV, WPARAM(0), LPARAM(0));
+                }
+                return;
+            }
+        }
+    }
+    drop(guards);
+    let evs = EV_WAIT.with(|w| std::mem::take(&mut *w.borrow_mut()));
+    let scan_to = scan::target();
+    for ev in evs {
+        let only = matches!(ev, Ev::Scan(_)).then_some(scan_to).filter(|h| apps.iter().any(|a| a.borrow().hwnd().0 as isize == *h));
+        for a in &apps {
+            let mut a = a.borrow_mut();
+            if only.is_some_and(|h| a.hwnd().0 as isize != h) || (only.is_none() && matches!(ev, Ev::Scan(_)) && !a.is_main()) {
+                continue;
+            }
+            let key = a.mon_key().to_string();
+            cfg::with_mon(Some(&key), || a.on_event(ev.clone()));
+        }
+    }
+}
+
+/// Crea le isole che mancano e chiude quelle in più: una per ogni monitor su cui è accesa.
+unsafe fn sync_islands() {
+    let testing = testing_run();
+    let mons = sys::monitors();
+    let want: Vec<sys::Mon> = mons.iter().filter(|m| !m.primary && cfg::island_on(&m.key)).cloned().collect();
+    let want: Vec<sys::Mon> = if testing && std::env::var("DI_MULTI").is_err() { Vec::new() } else { want };
+    // quella principale si spegne o si riaccende (resta sempre: tiene icona, tasti e analisi)
+    if let Some(main) = app_for(main_hwnd()) {
+        if let Ok(mut a) = main.try_borrow_mut() {
+            if let Some(p) = mons.iter().find(|m| m.primary) {
+                cfg::with_mon(Some(&p.key), || {
+                    a.set_mon_key(&p.key);
+                    a.set_off(!cfg::island_on(&p.key));
+                });
+            }
+        }
+    }
+    // isole di monitor scollegati o spenti
+    let gone: Vec<(isize, AppRef)> = APPS.with(|a| {
+        let mut a = a.borrow_mut();
+        let (keep, gone): (Vec<_>, Vec<_>) = a.drain(..).partition(|(h, r)| *h == HWND_MAIN.load(Ordering::Relaxed) || r.try_borrow().map(|r| want.iter().any(|m| m.key == r.mon_key())).unwrap_or(true));
+        *a = keep;
+        gone
+    });
+    for (h, r) in gone {
+        if let Ok(mut a) = r.try_borrow_mut() {
+            a.shutdown();
+        }
+        let _ = DestroyWindow(HWND(h as *mut _));
+    }
+    // isole nuove
+    let have: Vec<String> = all_apps().iter().filter_map(|r| r.try_borrow().ok().map(|a| a.mon_key().to_string())).collect();
+    let hinst: HINSTANCE = GetModuleHandleW(None).map(|h| h.into()).unwrap_or_default();
+    for m in want.iter().filter(|m| !have.contains(&m.key)) {
+        let ex = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP;
+        let Ok(hwnd) = CreateWindowExW(ex, CLASS_EXTRA, w!("ClaylandUI"), WS_POPUP, m.rect.left, m.rect.top, 100, 100, None, None, hinst, None).inspect(|h| sys::capture_affinity(*h)) else {
+            continue;
+        };
+        let main = app_for(main_hwnd());
+        let a = {
+            let share = main.as_ref().and_then(|r| r.try_borrow().ok());
+            cfg::with_mon(Some(&m.key), || app::App::new(hwnd, m.key.clone(), false, share.as_deref()))
+        };
+        let r = std::rc::Rc::new(RefCell::new(a));
+        APPS.with(|a| a.borrow_mut().push((hwnd.0 as isize, r.clone())));
+        cfg::with_mon(Some(&m.key), || r.borrow_mut().start());
+        if !testing {
+            scan::register(hwnd);
+        }
+    }
 }
 
 /// Messaggio con cui la finestra Impostazioni avvisa l'isola di rileggere le impostazioni.
@@ -278,6 +392,9 @@ unsafe fn show_menu(hwnd: HWND) {
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if hwnd != main_hwnd() {
+        return extra_proc(hwnd, msg, wp, lp);
+    }
     match msg {
         WM_APP_MENU => {
             show_menu(hwnd);
@@ -313,15 +430,57 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             PostQuitMessage(0);
             return LRESULT(0);
         }
+        WM_APP_EV => {
+            deliver_events();
+            return LRESULT(0);
+        }
+        WM_APP_MONS => {
+            sync_islands();
+            return LRESULT(0);
+        }
         _ => {}
     }
-    let handled = APP.with(|cell| match cell.try_borrow_mut() {
-        Ok(mut slot) => match slot.as_mut() {
-            Some(app) => Ok(app.handle(msg, wp, lp)),
-            None => Ok(None),
+    // monitor collegati o tolti, impostazioni cambiate: si rifà l'elenco delle isole
+    if msg == WM_DISPLAYCHANGE || msg == cfg_msg() {
+        let _ = PostMessageW(hwnd, WM_APP_MONS, WPARAM(0), LPARAM(0));
+    }
+    // avvisi mandati all'isola principale che riguardano anche le altre
+    if msg == WM_APP_CHECK || msg == cfg_msg() || msg == crate::dock::WM_ISLAND_SLOT || msg == crate::dock::WM_ISLAND_REVEAL || msg == WM_POWERBROADCAST {
+        let lp2 = if msg == WM_POWERBROADCAST { LPARAM(0) } else { lp };
+        APPS.with(|a| {
+            for (h, _) in a.borrow().iter().skip(1) {
+                let _ = PostMessageW(HWND(*h as *mut _), msg, wp, lp2);
+            }
+        });
+    }
+    dispatch(hwnd, msg, wp, lp)
+}
+
+/// Finestre delle isole sugli altri monitor.
+unsafe fn extra_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        // si chiudono solo da sync_islands
+        WM_CLOSE => return LRESULT(0),
+        _ => {}
+    }
+    if app_for(hwnd).is_none() {
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+    dispatch(hwnd, msg, wp, lp)
+}
+
+unsafe fn dispatch(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let handled = match app_for(hwnd) {
+        None => Ok(None),
+        Some(r) => match r.try_borrow_mut() {
+            Ok(mut app) => {
+                let key = app.mon_key().to_string();
+                Ok(cfg::with_mon(Some(&key), || app.handle(msg, wp, lp)))
+            }
+            Err(_) => Err(()),
         },
-        Err(_) => Err(()),
-    });
+    };
     match handled {
         Ok(Some(r)) => r,
         Ok(None) => DefWindowProcW(hwnd, msg, wp, lp),
@@ -437,6 +596,7 @@ fn main() {
             ..Default::default()
         };
         RegisterClassExW(&wc);
+        RegisterClassExW(&WNDCLASSEXW { lpszClassName: CLASS_EXTRA, ..wc });
         let ex = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP;
         let Ok(hwnd) = CreateWindowExW(ex, sys::CLASS_NAME, w!("ClaylandUI"), WS_POPUP, 0, 0, 100, 100, None, None, hinst, None).inspect(|h| sys::capture_affinity(*h)) else {
             return;
@@ -447,11 +607,16 @@ fn main() {
         job(Job::Init);
 
         trace("finestra");
-        let mut app = app::App::new(hwnd, ev_rx);
+        EV_RX.with(|r| *r.borrow_mut() = Some(ev_rx));
+        let pkey = sys::monitors().into_iter().find(|m| m.primary).map(|m| m.key).unwrap_or_default();
+        let app = cfg::with_mon(Some(&pkey), || app::App::new(hwnd, pkey.clone(), true, None));
         trace("app_new");
-        app.start();
+        let r = std::rc::Rc::new(RefCell::new(app));
+        APPS.with(|a| a.borrow_mut().push((hwnd.0 as isize, r.clone())));
+        cfg::with_mon(Some(&pkey), || r.borrow_mut().start());
         trace("app_start");
-        APP.with(|c| *c.borrow_mut() = Some(app));
+        // isole degli altri monitor, dopo che quella principale è pronta
+        let _ = PostMessageW(hwnd, WM_APP_MONS, WPARAM(0), LPARAM(0));
         if !testing {
             // file e cartelle trascinati sull'isola: analisi antivirus
             scan::register(hwnd);

@@ -20,6 +20,7 @@ use crate::{post, Ev};
 
 static BUSY: AtomicBool = AtomicBool::new(false);
 
+#[derive(Clone)]
 pub enum ScanEv {
     /// file trascinato sopra l'isola (true) o andato via (false)
     Hover(bool),
@@ -36,13 +37,20 @@ pub enum ScanEv {
 pub fn register(hwnd: HWND) {
     unsafe {
         let _ = OleInitialize(None);
-        let t: IDropTarget = Target.into();
+        let t: IDropTarget = Target(hwnd.0 as isize).into();
         let _ = RegisterDragDrop(hwnd, &t);
     }
 }
 
 #[implement(IDropTarget)]
-struct Target;
+struct Target(isize);
+
+/// Isola su cui si è trascinato l'ultimo file (quella che mostra l'analisi).
+static TARGET: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+pub fn target() -> isize {
+    TARGET.load(Ordering::Relaxed)
+}
 
 fn has_files(d: Option<&IDataObject>) -> bool {
     let Some(d) = d else { return false };
@@ -73,6 +81,9 @@ fn files(d: &IDataObject) -> Vec<PathBuf> {
 impl IDropTarget_Impl for Target_Impl {
     fn DragEnter(&self, d: Option<&IDataObject>, _k: MODIFIERKEYS_FLAGS, _pt: &POINTL, eff: *mut DROPEFFECT) -> Result<()> {
         let ok = has_files(d);
+        if ok && !BUSY.load(Ordering::Relaxed) {
+            TARGET.store(self.0, Ordering::Relaxed);
+        }
         unsafe {
             *eff = if ok { DROPEFFECT_COPY } else { DROPEFFECT_NONE };
         }

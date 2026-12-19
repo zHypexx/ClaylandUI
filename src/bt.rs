@@ -150,6 +150,11 @@ impl Bt {
         b
     }
 
+    /// Stesso elenco dei dispositivi di un'altra isola (un solo osservatore per tutti i monitor).
+    pub fn share(&self) -> Bt {
+        Bt { devs: self.devs.clone(), paired: None, scan: None }
+    }
+
     /// Rilegge una volta i dispositivi associati (chi è collegato), in un thread a parte.
     /// Col pannello aperto non serve: ci pensano gli osservatori.
     pub fn refresh(&self) {

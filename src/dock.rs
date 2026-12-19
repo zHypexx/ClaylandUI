@@ -89,13 +89,14 @@ pub struct Slot {
     pub hwnd: isize,
     pub scale: f32,
 }
-static SLOT: std::sync::Mutex<Option<Slot>> = std::sync::Mutex::new(None);
+/// posto dell'isola nella barra, per monitor (maniglia del monitor)
+static SLOT: std::sync::Mutex<Vec<(isize, Slot)>> = std::sync::Mutex::new(Vec::new());
 thread_local! {
     /// bordo e grandezza delle icone con cui sono state fatte le finestre della barra
     static LAYOUT: std::cell::Cell<Option<(u8, u32)>> = const { std::cell::Cell::new(None) };
 }
-/// lunghezza (DIP) che l'isola chiede nella barra, in bit di f32
-static ISLAND_LEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// lunghezza (DIP) che l'isola di ogni monitor chiede nella barra
+static ISLAND_LEN: std::sync::Mutex<Vec<(isize, f32)>> = std::sync::Mutex::new(Vec::new());
 /// messaggio all'isola: il suo posto nella barra è cambiato
 pub const WM_ISLAND_SLOT: u32 = WM_APP + 43;
 /// Alla finestra dell'isola: la barra unita è comparsa dal bordo, compare anche lei.
@@ -103,50 +104,71 @@ pub const WM_ISLAND_REVEAL: u32 = WM_APP + 44;
 /// Alla barra: l'isola unita è comparsa dal bordo, compare anche lei.
 const WM_DOCK_REVEAL: u32 = WM_APP + 45;
 
-/// Il posto dell'isola nella barra (se isola e barra sono unite).
-pub fn slot() -> Option<Slot> {
-    *SLOT.lock().unwrap()
+/// Il posto dell'isola nella barra del monitor `mon` (se isola e barra sono unite).
+pub fn slot_for(mon: HMONITOR) -> Option<Slot> {
+    SLOT.lock().unwrap().iter().find(|(m, _)| *m == mon.0 as isize).map(|(_, s)| *s)
 }
 
-fn set_slot(s: Option<Slot>) {
+fn set_slot(mon: isize, s: Option<Slot>) {
     let changed = {
         let mut g = SLOT.lock().unwrap();
-        let ch = *g != s;
-        *g = s;
+        let old = g.iter().position(|(m, _)| *m == mon);
+        let ch = old.map(|i| g[i].1) != s;
+        if let Some(i) = old {
+            g.remove(i);
+        }
+        if let Some(s) = s {
+            g.push((mon, s));
+        }
         ch
     };
     if changed {
         unsafe {
-            let _ = PostMessageW(crate::main_hwnd(), WM_ISLAND_SLOT, WPARAM(0), LPARAM(0));
+            let _ = PostMessageW(crate::main_hwnd(), WM_ISLAND_SLOT, WPARAM(mon as usize), LPARAM(0));
         }
     }
 }
 
-/// Isola e barra sullo stesso bordo: un'unica barra.
+fn clear_slots() {
+    let mons: Vec<isize> = SLOT.lock().unwrap().iter().map(|(m, _)| *m).collect();
+    for m in mons {
+        set_slot(m, None);
+    }
+}
+
+/// Isola e barra sullo stesso bordo: un'unica barra. Dall'isola: con le impostazioni del suo
+/// monitor (vedi `cfg::with_mon`).
 pub fn merged() -> bool {
     let c = crate::cfg::get();
     (c.dock || std::env::var("DI_DOCK").is_ok()) && c.island_edge == c.dock_edge
 }
 
-/// L'isola dice quanto spazio le serve nella barra (lungo la barra, DIP).
+/// L'isola del monitor `mon` dice quanto spazio le serve nella barra (lungo la barra, DIP).
 /// Si chiama dal disegno dell'isola (stesso thread): se cambia, la barra si ridisegna subito, così
 /// isola e barra si muovono nello stesso fotogramma. Vero se la barra è cambiata.
-pub fn set_island_len(l: f32) -> bool {
-    let old = f32::from_bits(ISLAND_LEN.load(Ordering::Relaxed));
-    if (old - l).abs() <= 0.25 {
-        return false;
+pub fn set_island_len(mon: HMONITOR, l: f32) -> bool {
+    let m = mon.0 as isize;
+    {
+        let mut g = ISLAND_LEN.lock().unwrap();
+        match g.iter_mut().find(|(k, _)| *k == m) {
+            Some((_, old)) if (*old - l).abs() <= 0.25 => return false,
+            Some((_, old)) => *old = l,
+            None => g.push((m, l)),
+        }
     }
-    ISLAND_LEN.store(l.to_bits(), Ordering::Relaxed);
     let mut done = false;
-    DOCK.with(|d| {
-        if let Ok(mut d) = d.try_borrow_mut() {
-            if let Some(d) = d.as_mut() {
-                if !d.views.is_empty() {
-                    d.render(0, false);
-                    done = true;
+    // la barra si disegna con le sue impostazioni, non con quelle del monitor dell'isola
+    crate::cfg::with_mon(None, || {
+        DOCK.with(|d| {
+            if let Ok(mut d) = d.try_borrow_mut() {
+                if let Some(d) = d.as_mut() {
+                    if let Some(i) = d.views.iter().position(|v| v.hmon == m) {
+                        d.render(i, false);
+                        done = true;
+                    }
                 }
             }
-        }
+        })
     });
     if !done {
         let h = FIRST_HWND.load(Ordering::Relaxed);
@@ -167,13 +189,9 @@ pub fn style() -> u8 {
 /// Spazio tra i pezzi della barra con lo stile "affiancate".
 const SPLIT: f32 = 10.0;
 
-fn island_len(i: usize) -> f32 {
-    // isola sopra la barra: nella barra non le serve posto
-    if i == 0 && merged() && style() != 0 {
-        f32::from_bits(ISLAND_LEN.load(Ordering::Relaxed)).max(0.0)
-    } else {
-        0.0
-    }
+/// Spazio dell'isola nella barra del monitor `hmon`.
+fn island_len_on(hmon: isize) -> f32 {
+    ISLAND_LEN.lock().unwrap().iter().find(|(k, _)| *k == hmon).map(|(_, l)| l.max(0.0)).unwrap_or(0.0)
 }
 /// Angoli della barra, come scelti nelle Impostazioni (pillola: metà dello spessore).
 fn radius() -> f32 {
@@ -259,6 +277,9 @@ struct View {
     g: Option<Gfx>,
     scale: f32,
     mon: RECT,
+    /// maniglia e identità del monitor (per l'isola di quel monitor e le sue impostazioni)
+    hmon: isize,
+    key: String,
     bmps: HashMap<String, (usize, ID2D1Bitmap1, ID2D1BitmapBrush1)>,
     y: Spring,
     shown: bool,
@@ -398,7 +419,8 @@ pub fn debug() -> String {
         let Some(d) = d.as_ref() else { return "off".into() };
         let v: Vec<String> = d.items.iter().map(|it| format!("{:?} {:?} pin={} wins={} icon={} aumid={:?}", it.kind, it.name, it.pin.is_some(), it.wins.len(), d.icons.get(&it.icon_src).map(|p| p.is_some()).unwrap_or(false), it.aumid)).collect();
         let vv: Vec<String> = d.views.iter().map(|v| format!("g={} scale={} y={:.1}->{} shown={} covered={} anim={} bar={:?}", v.g.is_some(), v.scale, v.y.pos, v.y.target, v.shown, v.covered, v.animating, v.bar)).collect();
-        format!("{:?} views={} bar_w={} edge={} slot={:?} items:\n  {}", vv, d.views.len(), d.bar_len(0), edge(), slot(), v.join("\n  "))
+        let sl = d.views.first().and_then(|v| slot_for(HMONITOR(v.hmon as *mut _)));
+        format!("{:?} views={} bar_w={} edge={} slot={:?} items:\n  {}", vv, d.views.len(), d.bar_len(0), edge(), sl, v.join("\n  "))
     })
 }
 
@@ -507,7 +529,7 @@ fn destroy() {
         dock.drop_views();
     }
     FIRST_HWND.store(0, Ordering::Relaxed);
-    set_slot(None);
+    clear_slots();
 }
 
 // ---------- barra di Windows ----------
@@ -939,7 +961,7 @@ impl Dock {
             let _ = EnumDisplayMonitors(HDC::default(), None, Some(cb), LPARAM(&mut mons as *mut _ as isize));
         }
         mons.sort_by_key(|(_, primary)| !*primary);
-        if self.testing {
+        if self.testing && std::env::var("DI_MULTI").is_err() {
             mons.truncate(1);
         }
         for (mon, _) in mons {
@@ -960,11 +982,14 @@ impl Dock {
                     SetTimer(hwnd, T_POLL, 1000, None);
                 }
                 let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                let hm = MonitorFromRect(&mon, MONITOR_DEFAULTTONEAREST);
                 self.views.push(View {
                     hwnd,
                     g,
                     scale,
                     mon,
+                    hmon: hm.0 as isize,
+                    key: crate::sys::monitor_key(hm).unwrap_or_default(),
                     bmps: HashMap::new(),
                     y: Spring::new(bar_h() + MARGIN + 6.0, 300.0, 0.08),
                     shown: true,
@@ -996,7 +1021,7 @@ impl Dock {
 
     fn drop_views(&mut self) {
         crate::preview::hide();
-        set_slot(None);
+        clear_slots();
         for v in self.views.drain(..) {
             // altrimenti la cattura dello schermo per il vetro resterebbe accesa per sempre
             crate::glass::untrack(v.hwnd);
@@ -1172,9 +1197,9 @@ impl Dock {
         let ww = (v.mon.right - v.mon.left) as f32 / v.scale;
         let wh = (v.mon.bottom - v.mon.top) as f32 / v.scale;
         let along = if vertical() { wh } else { ww };
-        let l = island_len(i);
+        let l = self.island_len(i);
         // isola al centro: è lei a stare al centro dello schermo, la barra le cresce attorno
-        let st = if l > 0.0 && crate::cfg::get().island_bar_pos == 1 {
+        let st = if l > 0.0 && self.vcfg(i).island_bar_pos == 1 {
             (along / 2.0 - self.slot_off(i) - l / 2.0).clamp(4.0, (along - len - 4.0).max(4.0)).round()
         } else {
             ((along - len) / 2.0).round()
@@ -1279,15 +1304,18 @@ impl Dock {
 
     fn update_visibility(&mut self, i: usize) {
         let want = self.visible_wanted(i);
+        let merged = self.merged_view(i);
         let v = &mut self.views[i];
         unsafe {
             if want && !v.shown {
                 let _ = ShowWindow(v.hwnd, SW_SHOWNOACTIVATE);
                 let _ = SetWindowPos(v.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                 v.shown = true;
-                if i == 0 && merged() {
+                if merged {
                     // l'isola sta sopra la barra (è nel suo posto)
-                    let _ = SetWindowPos(crate::main_hwnd(), HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                    if let Some(h) = crate::island_on_monitor(v.hmon) {
+                        let _ = SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                    }
                 }
             }
             if !want {
@@ -1333,9 +1361,9 @@ impl Dock {
             }
             v.extend(s.iter().map(|&k| El::It(k)));
         }
-        if island_len(i) > 0.0 {
+        if self.island_len(i) > 0.0 {
             let n = v.iter().filter(|e| matches!(e, El::It(_))).count();
-            let k = match crate::cfg::get().island_bar_pos {
+            let k = match self.vcfg(i).island_bar_pos {
                 0 => 0,
                 2 => n,
                 _ => n.div_ceil(2),
@@ -1355,7 +1383,7 @@ impl Dock {
                 }
             }
             // affiancate: l'isola è un pezzo a sé, staccato dalla barra; nella barra: senza righine
-            let side = style() == 1;
+            let side = self.vcfg(i).merge_style == 1;
             if v.is_empty() {
                 v.push(El::Slot);
             } else if p == 0 {
@@ -1380,16 +1408,42 @@ impl Dock {
         }
     }
 
+    /// Impostazioni dell'isola del monitor di questa finestra.
+    fn vcfg(&self, i: usize) -> crate::cfg::Cfg {
+        match self.views.get(i) {
+            Some(v) => crate::cfg::for_mon(&v.key),
+            None => crate::cfg::get(),
+        }
+    }
+
+    /// Isola e barra unite su questo monitor (l'isola c'è e sta sullo stesso bordo).
+    fn merged_view(&self, i: usize) -> bool {
+        let Some(v) = self.views.get(i) else { return false };
+        let c = self.vcfg(i);
+        let primary = i == 0;
+        let exists = crate::cfg::island_on(&v.key) && (primary || !crate::testing_run() || std::env::var("DI_MULTI").is_ok());
+        (c.dock || std::env::var("DI_DOCK").is_ok()) && c.island_edge == c.dock_edge && exists
+    }
+
+    /// Spazio dell'isola nella barra di questa finestra (isola sopra la barra: nessuno).
+    fn island_len(&self, i: usize) -> f32 {
+        if self.merged_view(i) && self.vcfg(i).merge_style != 0 {
+            island_len_on(self.views[i].hmon)
+        } else {
+            0.0
+        }
+    }
+
     /// Lunghezza della barra di questa finestra: oggetti, più il posto dell'isola se sono unite.
     fn bar_len(&self, i: usize) -> f32 {
-        let l = island_len(i);
+        let l = self.island_len(i);
         let q = self.seq(i);
         2.0 * PAD + q.iter().map(|&e| Self::el_len(e, l)).sum::<f32>() + (q.len() as f32 - 1.0).max(0.0) * GAP
     }
 
     /// Distanza dall'inizio della barra al posto dell'isola.
     fn slot_off(&self, i: usize) -> f32 {
-        let l = island_len(i);
+        let l = self.island_len(i);
         let mut a = PAD;
         for e in self.seq(i) {
             if e == El::Slot {
@@ -1462,7 +1516,7 @@ impl Dock {
         let bar = self.bar_rect(i, self.views[i].y.pos);
         let e = edge();
         let vert = vertical();
-        let isl_len = island_len(i);
+        let isl_len = self.island_len(i);
         // pezzi di sfondo: uno solo, o più se ci sono spazi vuoti (isola affiancata)
         let pieces: Vec<Rc> = {
             let seg = |a0: f32, a1: f32| if vert { Rc::new(bar.x, a0, bar.w, a1 - a0) } else { Rc::new(a0, bar.y, a1 - a0, bar.h) };
@@ -1481,8 +1535,8 @@ impl Dock {
             out
         };
         // posto dell'isola (se unite): pixel schermo con la barra in vista
-        if i == 0 {
-            let slot = if isl_len > 0.0 || (merged() && style() == 0) {
+        {
+            let slot = if isl_len > 0.0 || (self.merged_view(i) && self.vcfg(i).merge_style == 0) {
                 let v = &self.views[i];
                 let b0 = self.bar_rect(i, 0.0);
                 let wr = win_rect(v.mon, v.scale);
@@ -1505,7 +1559,7 @@ impl Dock {
             } else {
                 None
             };
-            set_slot(slot);
+            set_slot(self.views[i].hmon, slot);
         }
         let Dock { items, icons, views, fg, .. } = self;
         let v = &mut views[i];
@@ -2006,28 +2060,31 @@ unsafe fn show_menu(hwnd: HWND, idx: usize) {
 
 /// Il mouse è sopra l'isola (che, unita, sta sopra la barra).
 /// L'isola unita è comparsa dal bordo: fa comparire anche la barra.
-pub fn reveal_with_island() {
+pub fn reveal_with_island(mon: HMONITOR) {
     let h = FIRST_HWND.load(Ordering::Relaxed);
     if h != 0 {
         unsafe {
-            let _ = PostMessageW(HWND(h as *mut c_void), WM_DOCK_REVEAL, WPARAM(0), LPARAM(0));
+            let _ = PostMessageW(HWND(h as *mut c_void), WM_DOCK_REVEAL, WPARAM(mon.0 as usize), LPARAM(0));
         }
     }
 }
 
 /// Il cursore è sulla barra o sul bordo dello schermo dove sta la barra: isola e barra unite
 /// restano aperte (scendere sul bordo per riprenderle non deve chiudere l'altra).
-pub fn cursor_near() -> bool {
+pub fn cursor_near(mon: HMONITOR) -> bool {
     unsafe {
         let mut pt = POINT::default();
         if GetCursorPos(&mut pt).is_err() {
+            return false;
+        }
+        let m = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+        if m != mon {
             return false;
         }
         let w = WindowFromPoint(pt);
         if !w.0.is_null() && pid_of(w) == GetCurrentProcessId() && class_of(GetAncestor(w, GA_ROOT)) == "ClaylandUIDock" {
             return true;
         }
-        let m = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
         let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
         if !GetMonitorInfoW(m, &mut mi).as_bool() {
             return false;
@@ -2049,7 +2106,7 @@ fn cursor_on_island() -> bool {
             return false;
         }
         let w = WindowFromPoint(pt);
-        !w.0.is_null() && (w == crate::main_hwnd() || GetAncestor(w, GA_ROOT) == crate::main_hwnd())
+        !w.0.is_null() && pid_of(w) == GetCurrentProcessId() && matches!(class_of(GetAncestor(w, GA_ROOT)).as_str(), "ClaylandUI" | "ClaylandUIExtra")
     }
 }
 
@@ -2115,13 +2172,15 @@ impl Dock {
         match msg {
             WM_DOCK_FRAME => self.on_frame(i),
             WM_DOCK_REVEAL => {
-                // l'isola unita è comparsa: la barra la segue (resta finché il cursore è lì)
-                if !self.views.is_empty() && !self.views[0].game {
-                    self.views[0].edge_n = 0;
-                    self.views[0].revealed = true;
-                    self.update_visibility(0);
-                    unsafe {
-                        SetTimer(self.views[0].hwnd, T_LEAVE, 1500, None);
+                // l'isola unita è comparsa: la barra del suo monitor la segue (resta finché il cursore è lì)
+                if let Some(k) = self.views.iter().position(|v| v.hmon == wp.0 as isize) {
+                    if !self.views[k].game {
+                        self.views[k].edge_n = 0;
+                        self.views[k].revealed = true;
+                        self.update_visibility(k);
+                        unsafe {
+                            SetTimer(self.views[k].hwnd, T_LEAVE, 1500, None);
+                        }
                     }
                 }
                 return Some(LRESULT(0));
@@ -2215,20 +2274,20 @@ impl Dock {
                         EDGE_RIGHT => pt.x >= mon.right - 2 && along_y,
                         _ => pt.y >= mon.bottom - 2 && along_x,
                     };
+                    let need = [1u8, 3, 5, 10][self.vcfg(i).island_trigger.min(3) as usize];
                     let v = &mut self.views[i];
                     v.edge_n = if at_edge { v.edge_n.saturating_add(1) } else { 0 };
                     // mezzo secondo sul bordo: passarci per caso (nella lobby di un gioco) non la apre
                     // (solo sopra un'app a schermo intero; sul desktop compare subito come prima)
-                    let need = [1u8, 3, 5, 10][crate::cfg::get().island_trigger.min(3) as usize];
                     if v.edge_n >= if v.covered { need } else { 1 } && !crate::sys::in_game() {
                         self.views[i].edge_n = 0;
                         self.views[i].revealed = true;
                         self.update_visibility(i);
                         unsafe {
                             SetTimer(self.views[i].hwnd, T_LEAVE, 1500, None);
-                            if i == 0 && merged() {
-                                // unite: compare anche l'isola
-                                let _ = PostMessageW(crate::main_hwnd(), WM_ISLAND_REVEAL, WPARAM(0), LPARAM(0));
+                            if self.merged_view(i) {
+                                // unite: compare anche l'isola di questo monitor
+                                let _ = PostMessageW(crate::main_hwnd(), WM_ISLAND_REVEAL, WPARAM(self.views[i].hmon as usize), LPARAM(0));
                             }
                         }
                     }
@@ -2257,7 +2316,7 @@ impl Dock {
                     unsafe {
                         let _ = KillTimer(self.views[i].hwnd, T_LEAVE);
                     }
-                    if crate::preview::contains_cursor() || (i == 0 && merged() && (cursor_on_island() || cursor_near())) {
+                    if crate::preview::contains_cursor() || (self.merged_view(i) && (cursor_on_island() || cursor_near(HMONITOR(self.views[i].hmon as *mut _)))) {
                         // il mouse è sulle anteprime (o sull'isola unita alla barra): la barra resta
                         unsafe {
                             SetTimer(self.views[i].hwnd, T_LEAVE, 500, None);
