@@ -24,3 +24,11 @@ Il programma legge le release di questa repository (Impostazioni › Aggiornamen
 da solo e installare qualsiasi versione dalla 1.7.0 in poi, anche per tornare indietro. Ogni file
 scaricato viene controllato con l'impronta SHA-256 che GitHub pubblica per gli allegati.
 Perché funzioni le release devono essere pubbliche.
+
+## Licenza
+
+Copyright (C) 2026 zHypexx
+
+ClaylandUI è software libero: puoi ridistribuirlo e modificarlo secondo i termini della
+GNU General Public License, versione 3 o (a tua scelta) successiva, pubblicata dalla Free
+Software Foundation. È distribuito senza alcuna garanzia. Il testo completo è in [LICENSE](LICENSE).

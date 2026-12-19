@@ -964,6 +964,8 @@ impl Screen for Settings {
                 }
                 y += rh * gesti.len() as f32 + 26.0;
                 u.text("Meteo: MET Norway (CC BY 4.0) · Ricerca città: © OpenStreetMap", 11.5, 400, x, y, w, 18.0, Al::C, MUTED.a(0.8));
+                y += 22.0;
+                u.text("Software libero con licenza GNU GPL 3.0 · github.com/zHypexx/ClaylandUI", 11.5, 400, x, y, w, 18.0, Al::C, MUTED.a(0.8));
                 y += 30.0;
             }
         }

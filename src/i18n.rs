@@ -230,6 +230,7 @@ const WORDS: &[(&str, &str)] = &[
     ("Trascina file sull'isola", "Drag files onto the island"),
     ("Analisi con l'antivirus di Windows", "Scan with the Windows antivirus"),
     ("Meteo: MET Norway (CC BY 4.0) · Ricerca città: © OpenStreetMap", "Weather: MET Norway (CC BY 4.0) · City search: © OpenStreetMap"),
+    ("Software libero con licenza GNU GPL 3.0 · github.com/zHypexx/ClaylandUI", "Free software under the GNU GPL 3.0 · github.com/zHypexx/ClaylandUI"),
     // Widget: meteo
     ("Meteo", "Weather"),
     ("Ricerca in corso…", "Searching…"),
