@@ -471,6 +471,12 @@ fn now_100ns() -> i64 {
     (q as i128 * 10_000_000 / f.max(1) as i128) as i64
 }
 
+/// Foto dello sfondo fatte (per le prove).
+static SNAPS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Tempo minimo fra due foto dello sfondo (vetro fermo), in ms.
+const SNAP_GAP: u64 = 250;
+
 /// Foto di controllo fra `ms` (anche se nel frattempo non arrivano fotogrammi nuovi).
 fn schedule_verify(ms: u32) {
     unsafe extern "system" fn tick(_h: HWND, _m: u32, id: usize, _t: u32) {
@@ -697,8 +703,22 @@ unsafe fn take_frame(c: &mut Cap, views: &mut [View]) {
                         true
                     });
                     if changed {
-                        c.clean = false;
-                        c.verify_at = None;
+                        // al massimo una foto ogni SNAP_GAP ms: con un video o un'animazione dietro
+                        // lo sfondo cambia a ogni fotogramma e rifarla ogni volta costerebbe CPU
+                        // (e nelle dirette isola e barra lampeggerebbero di continuo)
+                        let next = c.snap_done.map(|t| t + std::time::Duration::from_millis(SNAP_GAP));
+                        match next {
+                            Some(at) if at > now => {
+                                if c.verify_at.map_or(true, |v| v > at) {
+                                    c.verify_at = Some(at);
+                                }
+                                schedule_verify((at - now).as_millis() as u32 + 5);
+                            }
+                            _ => {
+                                c.clean = false;
+                                c.verify_at = None;
+                            }
+                        }
                     } else if unsure {
                         // finito di ridisegnarsi, una foto di controllo (se dietro è cambiato
                         // qualcosa nello stesso momento, ora si vede)
@@ -713,6 +733,7 @@ unsafe fn take_frame(c: &mut Cap, views: &mut [View]) {
         c.clean = true;
         c.snap = None;
         c.snap_done = Some(std::time::Instant::now());
+        SNAPS.fetch_add(1, Ordering::Relaxed);
         c.have = false;
     }
     let size = c._item.Size().unwrap_or_default();
@@ -1073,6 +1094,6 @@ fn draw_in(g: &Gfx, hwnd: HWND, shapes: &[Shape], p: &Params) -> Option<Out> {
 pub fn debug() -> String {
     ST.with(|s| {
         let s = s.borrow();
-        format!("caps={} views={} pipe={} failed={} lum={:?}", s.caps.len(), s.views.len(), s.pipe.is_some(), s.pipe_failed, s.views.iter().map(|v| (v.lum, v.dark_text, s.caps.iter().any(|c| c.hmon == v.hmon && c.have))).collect::<Vec<_>>())
+        format!("caps={} views={} snaps={} pipe={} failed={} lum={:?}", s.caps.len(), s.views.len(), SNAPS.load(Ordering::Relaxed), s.pipe.is_some(), s.pipe_failed, s.views.iter().map(|v| (v.lum, v.dark_text, s.caps.iter().any(|c| c.hmon == v.hmon && c.have))).collect::<Vec<_>>())
     })
 }
