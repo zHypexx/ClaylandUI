@@ -74,7 +74,7 @@ pub fn set_glass(dark_text: Option<bool>) {
 }
 
 /// Colori sopra il vetro: niente sfondo (lo fa il vetro), testo e veli scelti per la leggibilità.
-fn glass_pal(dark_text: bool) -> Pal {
+pub fn glass_pal(dark_text: bool) -> Pal {
     if dark_text {
         let fg = Col(0.06, 0.06, 0.07, 1.0);
         Pal { bg: Col(1.0, 1.0, 1.0, 0.0), fg, muted: fg.a(0.62), card: Col(0.0, 0.0, 0.0, 0.07), ink: Col(0.0, 0.0, 0.0, 1.0), panel: Col(0.95, 0.95, 0.96, 1.0), light: true }

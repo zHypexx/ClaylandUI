@@ -6,7 +6,8 @@
 //!   cattura, così il vetro non vede sé stesso. Windows manda un fotogramma solo quando qualcosa
 //!   cambia (al massimo 30 al secondo) e dice quali zone sono cambiate: si ridisegna solo se la
 //!   zona tocca la forma di vetro;
-//! - il fotogramma resta sulla scheda video (una copia con le mipmap, per sfocare quasi gratis);
+//! - il fotogramma resta sulla scheda video; del pezzo sotto ogni finestra si fanno le mipmap
+//!   (per sfocare quasi gratis), non di tutto lo schermo;
 //! - uno shader disegna la forma (anche più forme che si fondono come gocce): sfocatura, lente che
 //!   piega lo sfondo ai bordi con un filo di aberrazione cromatica, riflessi sottili sui bordi che
 //!   seguono il mouse (luce), ombreggiatura di profondità, colore a scelta e un velo che si adatta
@@ -80,8 +81,9 @@ struct Cap {
     session: GraphicsCaptureSession,
     /// intervallo minimo tra i fotogrammi catturati (100 ns) in uso
     interval: i64,
-    tex: Option<(ID3D11Texture2D, ID3D11ShaderResourceView, u32, u32, u32)>,
-    mips_dirty: bool,
+    /// ultimo fotogramma dello schermo (texture, larghezza, altezza) e il suo numero
+    tex: Option<(ID3D11Texture2D, u32, u32)>,
+    seq: u64,
     have: bool,
     hwnds: Arc<Mutex<Vec<isize>>>,
     pending: Arc<AtomicBool>,
@@ -128,6 +130,87 @@ struct View {
     shown_t: Option<std::time::Instant>,
     /// dispositivo grafico di `stage`
     stage_dev: usize,
+    /// pezzo di sfondo sotto questa finestra, con le mipmap per sfocare
+    loc: Option<Loc>,
+}
+
+/// Il pezzo di schermo che serve a una finestra: le mipmap si fanno solo su questo e non su
+/// tutto il monitor (qualche decina di volte meno pixel).
+#[derive(Clone)]
+struct Loc {
+    dev: usize,
+    tex: ID3D11Texture2D,
+    srv: ID3D11ShaderResourceView,
+    /// angolo in alto a sinistra (px del monitor)
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+    levels: u32,
+    /// monitor e fotogramma da cui viene
+    hmon: isize,
+    seq: u64,
+}
+
+/// Zona da copiare: quella che conta più un margine per la sfocatura, allineata (così le mipmap
+/// non tremolano quando la forma si muove) e grande a scatti (così la texture si riusa).
+fn loc_region(r: (i32, i32, i32, i32), mw: u32, mh: u32, old: Option<(u32, u32)>) -> (u32, u32, u32, u32) {
+    const M: i32 = 96;
+    const AL: u32 = 64;
+    const SZ: u32 = 256;
+    let axis = |a: i32, b: i32, m: u32, o: Option<u32>| -> (u32, u32) {
+        let a = ((a - M).max(0) as u32).min(m - 1) / AL * AL;
+        let b = ((b + M).max(1) as u32).clamp(a + 1, m);
+        let need = (b - a).div_ceil(SZ) * SZ;
+        // si tiene la grandezza di prima se basta e non è esagerata
+        let len = match o {
+            Some(o) if o >= (b - a) && o <= need * 2 => o,
+            _ => need,
+        }
+        .min(m);
+        // niente fuori dal monitor: la zona scivola indietro
+        (a.min(m - len), len)
+    };
+    let (x, w) = axis(r.0, r.2, mw, old.map(|o| o.0));
+    let (y, h) = axis(r.1, r.3, mh, old.map(|o| o.1));
+    (x, y, w, h)
+}
+
+/// Aggiorna il pezzo di sfondo della finestra dal fotogramma dello schermo, se serve.
+unsafe fn update_loc(dev: &ID3D11Device, ctx: &ID3D11DeviceContext, cap: &Cap, loc: &mut Option<Loc>, r: (i32, i32, i32, i32)) -> Option<Loc> {
+    let (src, mw, mh) = cap.tex.as_ref()?;
+    let old = loc.as_ref().filter(|l| l.dev == cap.dev).map(|l| (l.w, l.h));
+    let (x, y, w, h) = loc_region(r, *mw, *mh, old);
+    if old != Some((w, h)) {
+        // lo shader legge al massimo il livello 6
+        let levels = (32 - w.max(h).leading_zeros()).min(7);
+        let td = D3D11_TEXTURE2D_DESC {
+            Width: w,
+            Height: h,
+            MipLevels: levels,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_RENDER_TARGET.0) as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: D3D11_RESOURCE_MISC_GENERATE_MIPS.0 as u32,
+        };
+        let mut t = None;
+        dev.CreateTexture2D(&td, None, Some(&mut t)).ok()?;
+        let t = t?;
+        let mut srv = None;
+        dev.CreateShaderResourceView(&t, None, Some(&mut srv)).ok()?;
+        *loc = Some(Loc { dev: cap.dev, tex: t, srv: srv?, x, y, w, h, levels, hmon: cap.hmon, seq: u64::MAX });
+    }
+    let l = loc.as_mut()?;
+    if (l.x, l.y, l.hmon, l.seq) != (x, y, cap.hmon, cap.seq) {
+        let bx = D3D11_BOX { left: x, top: y, front: 0, right: x + w, bottom: y + h, back: 1 };
+        ctx.CopySubresourceRegion(&l.tex, 0, 0, 0, 0, src, 0, Some(&bx));
+        ctx.GenerateMips(&l.srv);
+        (l.x, l.y, l.hmon, l.seq) = (x, y, cap.hmon, cap.seq);
+    }
+    Some(l.clone())
 }
 
 struct Pipe {
@@ -174,7 +257,7 @@ struct Consts {
     p2: [f32; 4],
     /// 1/larghezza, 1/altezza del monitor, spostamento x, y della finestra nel monitor
     p3: [f32; 4],
-    /// scala (px per DIP), riflessi, profondità, -
+    /// scala (px per DIP), riflessi, profondità, ombra
     p4: [f32; 4],
 }
 
@@ -210,81 +293,98 @@ float sdf(float2 p) {
     }
     return d;
 }
-float3 blur(float2 uv, float lod) {
-    float2 o = exp2(lod) * 0.6 * p3.xy;
-    float3 c = T.SampleLevel(S, uv, lod).rgb * 0.36;
-    c += T.SampleLevel(S, uv + float2( o.x,  o.y), lod).rgb * 0.16;
-    c += T.SampleLevel(S, uv + float2(-o.x,  o.y), lod).rgb * 0.16;
-    c += T.SampleLevel(S, uv + float2( o.x, -o.y), lod).rgb * 0.16;
-    c += T.SampleLevel(S, uv + float2(-o.x, -o.y), lod).rgb * 0.16;
-    return c;
+// sfocatura a tenda 3x3 sulla mipmap: morbida, senza i quadretti di una media semplice
+float3 blur9(float2 uv, float lod) {
+    float2 o = exp2(lod) * p3.xy;
+    float3 c = T.SampleLevel(S, uv, lod).rgb * 4;
+    c += (T.SampleLevel(S, uv + float2(o.x, 0), lod).rgb + T.SampleLevel(S, uv - float2(o.x, 0), lod).rgb) * 2;
+    c += (T.SampleLevel(S, uv + float2(0, o.y), lod).rgb + T.SampleLevel(S, uv - float2(0, o.y), lod).rgb) * 2;
+    c += T.SampleLevel(S, uv + o, lod).rgb + T.SampleLevel(S, uv - o, lod).rgb;
+    c += T.SampleLevel(S, uv + float2(o.x, -o.y), lod).rgb + T.SampleLevel(S, uv + float2(-o.x, o.y), lod).rgb;
+    return c / 16;
+}
+float3 blur4(float2 uv, float lod) {
+    float2 o = exp2(lod) * 0.5 * p3.xy;
+    return (T.SampleLevel(S, uv + o, lod).rgb + T.SampleLevel(S, uv - o, lod).rgb
+        + T.SampleLevel(S, uv + float2(o.x, -o.y), lod).rgb + T.SampleLevel(S, uv + float2(-o.x, o.y), lod).rgb) * 0.25;
 }
 float4 ps(VO i) : SV_Target {
     float2 p = i.pos.xy;
     float d = sdf(p);
-    if (d > 1.0) return float4(0, 0, 0, 0);
-    // bordo sfumato su un pixel esatto dello schermo
-    float fw = max(length(float2(ddx(d), ddy(d))), 0.6);
-    float aa = saturate(0.5 - d / fw);
+    float sc = p4.x;
+    if (d > 5.0 * sc) return float4(0, 0, 0, 0);
     float e = 0.75;
     float2 g = float2(sdf(p + float2(e, 0)) - sdf(p - float2(e, 0)), sdf(p + float2(0, e)) - sdf(p - float2(0, e)));
     float2 n = g / max(length(g), 1e-4);
-    float sc = p4.x;
+    // bordo sfumato su un pixel esatto dello schermo
+    float aa = saturate(0.5 - d);
+    // ombra di contatto: stacca il vetro dallo sfondo, un filo più forte in basso
+    float ds = max(d - n.y * 0.8 * sc, 0) / sc;
+    float sh = 0.30 * exp(-ds / 1.9) * saturate((5.0 * sc - d) / (2.0 * sc)) * p4.w;
+    if (aa <= 0) return float4(0, 0, 0, sh * p1.w);
     // profilo della cupola: ripido al bordo, piatto al centro
     float t = saturate(-d / p0.w);
     float edge = 1 - t;
     float prof = edge * edge;
     float bend = prof * edge;
-    // lente: ai bordi si vede lo sfondo appena oltre la forma, piegato verso l'interno
-    float2 off = n * bend * p0.z;
+    // lente: ai bordi si vede lo sfondo appena oltre la forma, piegato verso l'interno e più
+    // nitido; al centro il vetro è smerigliato
     float2 base = (p + p3.zw) * p3.xy;
-    float2 uv = (p + off + p3.zw) * p3.xy;
+    float2 uv = (p + n * bend * p0.z + p3.zw) * p3.xy;
     float lod = p0.y;
-    float ca = bend * p2.w;
-    float3 col;
-    col.r = blur(uv + n * ca * p3.xy, lod).r;
-    col.g = blur(uv, lod).g;
-    col.b = blur(uv - n * ca * p3.xy, lod).b;
+    float le = lerp(lod, max(lod - 1.7, 0.4), smoothstep(0.15, 0.95, edge));
+    float3 col = blur9(uv, le);
+    if (bend > 0.02) {
+        // aberrazione cromatica solo dove il vetro piega davvero
+        float2 ca = n * bend * p2.w * p3.xy;
+        float k = saturate(bend * 6);
+        col.r = lerp(col.r, blur4(uv + ca, le).r, k);
+        col.b = lerp(col.b, blur4(uv - ca, le).b, k);
+    }
     float3 W = float3(0.2126, 0.7152, 0.0722);
-    // colore del vetro
+    float3 amb = T.SampleLevel(S, base, lod + 2.5).rgb;
+    // materiale: colori più vivi e luce più uniforme (le righe e le scritte dietro si calmano,
+    // la tinta resta)
+    float lum = dot(col, W);
+    float calm = 0.42 * (1 - 0.6 * bend);
+    col = max(lerp(lum.xxx, col, 1.35), 0) + (dot(amb, W) - lum) * calm;
     col = lerp(col, tint.rgb, tint.a);
     // leggibilità: la luce di fondo (molto sfocata) si tiene lontana dal colore del testo
-    float lb = dot(lerp(T.SampleLevel(S, base, lod + 2.5).rgb, tint.rgb, tint.a), W);
+    float lb = dot(lerp(amb, tint.rgb, tint.a), W);
     bool dark = p2.x > 0.5;
     if (dark) {
-        col = lerp(col, float3(1, 1, 1), 0.10);
-        float k = saturate((0.70 - lb) / max(1.0 - lb, 0.05)) * p2.y;
+        col = lerp(col, float3(1, 1, 1), 0.12);
+        float k = saturate((0.72 - lb) / max(1.0 - lb, 0.05)) * p2.y;
         col = lerp(col, float3(1, 1, 1), k);
     } else {
-        col = lerp(col, float3(0, 0, 0), 0.12);
-        float k = saturate((lb - 0.30) / max(lb, 0.05)) * p2.y;
-        col = lerp(col, float3(0, 0, 0), k * 0.92);
+        col *= 0.90;
+        float k = saturate((lb - 0.27) / max(lb, 0.05)) * p2.y;
+        col *= 1 - k * 0.92;
     }
-    // luce: dal mouse se c'è, altrimenti dall'alto a sinistra
-    float2 ld = normalize(float2(-0.55, -0.85));
-    if (p1.z > 0.5) {
-        float2 v = p1.xy - p;
-        ld = v / max(length(v), 1.0);
-    }
+    // luce fissa dall'alto a sinistra; il mouse ne aggiunge una sua, vicina, che si muove con lui
+    float2 ld = float2(-0.543, -0.840);
     float ndl = dot(n, ld);
+    float2 v = p1.xy - p;
+    float near = p1.z * exp(-dot(v, v) / (3600.0 * sc * sc));
     // profondità: il bordo lontano dalla luce un po' più scuro, quello vicino più chiaro
-    col *= 1 - bend * 0.16 * saturate(-ndl) * p4.z;
-    col += bend * 0.10 * saturate(ndl) * p4.z;
-    // bagliore interno (fresnel) e riflessi sottili sul bordo, doppi come nel vetro vero
-    col += prof * prof * (dark ? 0.06 : 0.05);
-    // linea di luce sottile e liscia appena dentro il bordo (profilo a campana, niente scalini),
-    // più chiara dal lato della luce e un filo anche da quello opposto, più un alone morbido
+    col *= 1 - bend * 0.20 * saturate(-ndl) * p4.z;
+    col += bend * 0.09 * saturate(ndl) * p4.z;
+    col += prof * prof * 0.05 + near * (0.035 + 0.05 * prof);
+    // filo di luce appena dentro il bordo (profilo a campana, niente scalini): forte verso la
+    // luce, più debole dal lato opposto, e prende un po' del colore che ha dietro
     float x = -d;
-    float lw = 0.85 * sc;
-    float rim = exp(-2.2 * pow((x - 1.0 * sc) / lw, 2));
-    float halo = exp(-x / (4.0 * sc));
-    float lit = pow(saturate(ndl), 2);
-    float spec = rim * (0.16 + 0.62 * lit + 0.26 * pow(saturate(-ndl), 3)) + halo * lit * 0.10;
-    float glint = pow(prof, 3) * pow(saturate(ndl), 8) * 0.22;
-    col += (spec + glint) * p4.y;
+    float rim = exp(-2.4 * pow((x - 0.95 * sc) / (0.80 * sc), 2));
+    float halo = exp(-max(x, 0) / (3.5 * sc));
+    float lit = pow(saturate(ndl), 1.6);
+    float opp = pow(saturate(-ndl), 2.2);
+    float spec = rim * (0.13 + 0.60 * lit + 0.30 * opp + 0.45 * near) + halo * (lit * 0.09 + near * 0.06);
+    float3 rc = lerp(float3(1, 1, 1), saturate(amb * 1.6 + 0.25), 0.35);
+    col += spec * rc * p4.y;
+    // un velo di rumore invisibile: niente fasce nelle sfumature
+    col += (frac(sin(dot(p, float2(12.9898, 78.233))) * 43758.5453) - 0.5) / 255.0;
     col = saturate(col);
-    float a = aa * p1.w;
-    return float4(col * a, a);
+    float a = aa + (1 - aa) * sh;
+    return float4(col * aa, a) * p1.w;
 }
 "#;
 
@@ -442,7 +542,7 @@ unsafe fn make_cap(dev: &ID3D11Device, hmon: HMONITOR) -> Option<Cap> {
         pool,
         session, interval: SLOW,
         tex: None,
-        mips_dirty: false,
+        seq: 0,
         have: false,
         hwnds,
         pending,
@@ -551,7 +651,7 @@ pub fn track(hwnd: HWND, g: &Gfx) {
                     v.win = wr;
                     v.hmon = hm;
                 }
-                None => s.views.push(View { hwnd: h, hmon: hm, origin: (wr.left, wr.top), interest: wr, dirty: true, lum: 0.0, dark_text: false, lum_known: false, stage: None, stage_wait: None, need_lum: true, lum_t: None, win: wr, shown_t: None, stage_dev: 0 }),
+                None => s.views.push(View { hwnd: h, hmon: hm, origin: (wr.left, wr.top), interest: wr, dirty: true, lum: 0.0, dark_text: false, lum_known: false, stage: None, stage_wait: None, need_lum: true, lum_t: None, win: wr, shown_t: None, stage_dev: 0, loc: None }),
             }
             // cattura del monitor: nuova, o rifatta se il dispositivo grafico è cambiato
             s.caps.retain(|c| !(c.hmon == hm && c.dev != dkey));
@@ -761,41 +861,33 @@ unsafe fn take_frame(c: &mut Cap, views: &mut [View]) {
             return;
         }
     };
-    if c.tex.as_ref().map(|t| (t.2, t.3)) != Some((w, h)) {
-        // lo shader legge al massimo il livello 7: gli altri sarebbero lavoro in più
-        let levels = (32 - (w.max(h)).leading_zeros()).min(8);
+    if c.tex.as_ref().map(|t| (t.1, t.2)) != Some((w, h)) {
         let td = D3D11_TEXTURE2D_DESC {
             Width: w,
             Height: h,
-            MipLevels: levels,
+            MipLevels: 1,
             ArraySize: 1,
             Format: DXGI_FORMAT_B8G8R8A8_UNORM,
             SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
             Usage: D3D11_USAGE_DEFAULT,
-            BindFlags: (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_RENDER_TARGET.0) as u32,
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
             CPUAccessFlags: 0,
-            MiscFlags: D3D11_RESOURCE_MISC_GENERATE_MIPS.0 as u32,
+            MiscFlags: 0,
         };
         let mut t = None;
-        if dev.CreateTexture2D(&td, None, Some(&mut t)).is_err() {
+        let _ = dev.CreateTexture2D(&td, None, Some(&mut t));
+        let Some(t) = t else {
             let _ = f.Close();
             return;
-        }
-        let Some(t) = t else { return };
-        let mut srv = None;
-        if dev.CreateShaderResourceView(&t, None, Some(&mut srv)).is_err() {
-            let _ = f.Close();
-            return;
-        }
-        let Some(srv) = srv else { return };
-        c.tex = Some((t, srv, w, h, levels));
+        };
+        c.tex = Some((t, w, h));
         c.have = false;
     }
     let first = !c.have;
     if let (Ok(ctx), Some((t, ..))) = (dev.GetImmediateContext(), c.tex.as_ref()) {
         let bx = D3D11_BOX { left: 0, top: 0, front: 0, right: w, bottom: h, back: 1 };
         ctx.CopySubresourceRegion(t, 0, 0, 0, 0, &src, 0, Some(&bx));
-        c.mips_dirty = true;
+        c.seq += 1;
         c.have = true;
     }
     // zone cambiate (px del monitor → px dello schermo)
@@ -948,8 +1040,7 @@ fn draw_in(g: &Gfx, hwnd: HWND, shapes: &[Shape], p: &Params) -> Option<Out> {
             let State { caps, views, pipe, .. } = s;
             let pipe = pipe.as_ref()?;
             let v = views.iter_mut().find(|v| v.hwnd == h)?;
-            let cap = caps.iter_mut().find(|c| c.hmon == v.hmon && c.have && c.dev == dkey)?;
-            let (tex, srv, tw, th, levels) = cap.tex.clone()?;
+            let cap = caps.iter().find(|c| c.hmon == v.hmon && c.have && c.dev == dkey)?;
             let ctx = g.d3d.GetImmediateContext().ok()?;
             let (rtv, bw, bh) = g.glass_target()?;
 
@@ -969,10 +1060,11 @@ fn draw_in(g: &Gfx, hwnd: HWND, shapes: &[Shape], p: &Params) -> Option<Out> {
             v.interest = ir;
 
             let mut retry: Option<u32> = None;
-            if cap.mips_dirty {
-                ctx.GenerateMips(&srv);
-                cap.mips_dirty = false;
-            }
+            // pezzo di sfondo sotto la finestra (coordinate del monitor)
+            let rel = (ir.left - cap.rect.left, ir.top - cap.rect.top, ir.right - cap.rect.left, ir.bottom - cap.rect.top);
+            let l = update_loc(&g.d3d, &ctx, cap, &mut v.loc, rel)?;
+            let (tex, srv, tw, th, levels) = (l.tex, l.srv, l.w, l.h, l.levels);
+            let org = (cap.rect.left + l.x as i32, cap.rect.top + l.y as i32);
             // luminosità dietro (per il colore del testo): al massimo due copie al secondo
             let since = v.lum_t.map(|t| t.elapsed().as_millis() as u32).unwrap_or(u32::MAX);
             if v.stage_wait.is_none() && (v.need_lum || moved) && since < 450 && v.lum_known && !moved {
@@ -981,10 +1073,10 @@ fn draw_in(g: &Gfx, hwnd: HWND, shapes: &[Shape], p: &Params) -> Option<Out> {
                 v.need_lum = false;
                 v.lum_t = Some(std::time::Instant::now());
                 // nuova copia piccola della zona (da una mipmap: la media la fa la scheda video)
-                let mx = (ir.left - cap.rect.left).max(0) as u32;
-                let my = (ir.top - cap.rect.top).max(0) as u32;
-                let mr = ((ir.right - cap.rect.left).max(0) as u32).min(tw);
-                let mb = ((ir.bottom - cap.rect.top).max(0) as u32).min(th);
+                let mx = (ir.left - org.0).max(0) as u32;
+                let my = (ir.top - org.1).max(0) as u32;
+                let mr = ((ir.right - org.0).max(0) as u32).min(tw);
+                let mb = ((ir.bottom - org.1).max(0) as u32).min(th);
                 if mr > mx && mb > my {
                     let mut l = 0u32;
                     while l + 1 < levels && (((mr - mx) >> l) > LUM_N || ((mb - my) >> l) > LUM_N) {
@@ -1033,7 +1125,7 @@ fn draw_in(g: &Gfx, hwnd: HWND, shapes: &[Shape], p: &Params) -> Option<Out> {
             // costanti
             let sc = p.scale;
             let lens = [0.6f32, 1.0, 1.5][c.glass_lens.min(2) as usize] * (1.0 + 0.45 * p.press + 0.25 * p.motion);
-            let blur = [1.6f32, 2.6, 3.6][c.glass_blur.min(2) as usize] + sc.max(1.0).log2();
+            let blur = [1.5f32, 2.5, 3.4][c.glass_blur.min(2) as usize] + sc.max(1.0).log2();
             let mut k = Consts::default();
             let n = shapes.len().min(MAX_SHAPES);
             for (i, sh) in shapes.iter().take(n).enumerate() {
@@ -1041,16 +1133,16 @@ fn draw_in(g: &Gfx, hwnd: HWND, shapes: &[Shape], p: &Params) -> Option<Out> {
                 k.rad[i] = [sh.r, 0.0, 0.0, 0.0];
             }
             k.tint = [tr, tg, tb, tint_a];
-            k.p0 = [n as f32, blur, 11.0 * sc * lens, 15.0 * sc * lens.sqrt()];
+            k.p0 = [n as f32, blur, 13.0 * sc * lens, 14.0 * sc * lens.sqrt()];
             let (lx, ly, lon) = match p.light {
                 Some((x, y)) => (x, y, 1.0),
                 None => (0.0, 0.0, 0.0),
             };
             k.p1 = [lx, ly, lon, p.opacity.clamp(0.0, 1.0)];
-            k.p2 = [if v.dark_text { 1.0 } else { 0.0 }, 1.0, 9.0 * sc, 1.3 * sc * lens];
-            let off = (v.origin.0 - cap.rect.left, v.origin.1 - cap.rect.top);
+            k.p2 = [if v.dark_text { 1.0 } else { 0.0 }, 1.0, 9.0 * sc, 2.0 * sc * lens];
+            let off = (v.origin.0 - org.0, v.origin.1 - org.1);
             k.p3 = [1.0 / tw as f32, 1.0 / th as f32, off.0 as f32, off.1 as f32];
-            k.p4 = [sc, 1.0 + 0.3 * p.press, 1.0 + 0.5 * p.motion, 0.0];
+            k.p4 = [sc, 1.0 + 0.3 * p.press, 1.0 + 0.5 * p.motion, 1.0];
             let mut m = D3D11_MAPPED_SUBRESOURCE::default();
             if ctx.Map(&pipe.cb, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut m)).is_err() {
                 return None;
@@ -1096,4 +1188,28 @@ pub fn debug() -> String {
         let s = s.borrow();
         format!("caps={} views={} snaps={} pipe={} failed={} lum={:?}", s.caps.len(), s.views.len(), SNAPS.load(Ordering::Relaxed), s.pipe.is_some(), s.pipe_failed, s.views.iter().map(|v| (v.lum, v.dark_text, s.caps.iter().any(|c| c.hmon == v.hmon && c.have))).collect::<Vec<_>>())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::loc_region;
+
+    #[test]
+    fn zona_dentro_il_monitor_e_coperta() {
+        for r in [(690, 0, 1230, 60), (0, 940, 1920, 1080), (1800, 500, 1920, 900), (-40, -40, 30, 30), (1900, 1060, 2000, 1200)] {
+            for old in [None, Some((256, 256)), Some((1920, 1080))] {
+                let (x, y, w, h) = loc_region(r, 1920, 1080, old);
+                assert!(w > 0 && h > 0 && x + w <= 1920 && y + h <= 1080, "{r:?} {old:?} -> {x},{y},{w},{h}");
+                assert!(x as i32 <= r.0.max(0) && y as i32 <= r.1.max(0), "{r:?}");
+                assert!((x + w) as i32 >= r.2.min(1920) && (y + h) as i32 >= r.3.min(1080), "{r:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn zona_stabile_mentre_si_allarga() {
+        let a = loc_region((690, 0, 1230, 60), 1920, 1080, None);
+        let b = loc_region((688, 0, 1232, 66), 1920, 1080, Some((a.2, a.3)));
+        assert_eq!(a, b);
+    }
 }

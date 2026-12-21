@@ -14,9 +14,135 @@ use crate::ui::*;
 
 pub const CLASS: PCWSTR = w!("ClaylandUISettings");
 
-const W: f32 = 860.0;
-const H: f32 = 620.0;
-const SIDE: f32 = 232.0;
+/// misura all'apertura, minima, e larghezza massima dei contenuti
+const W: f32 = 980.0;
+const H: f32 = 720.0;
+const MIN: (f32, f32) = (800.0, 520.0);
+const MAX_W: f32 = 780.0;
+const SIDE: f32 = 240.0;
+/// ricerca: campo, X, risultati
+const FIND_F: u32 = 2600;
+const FIND_X: u32 = 2601;
+const FIND_R: u32 = 2610; // 2610..2640
+/// posto dello scorrimento dei risultati
+const FIND_I: usize = 9;
+/// pagine nel menu: icona, nome, colore
+const PAGES: [(Ic, &str, u32); 8] = [
+    (Ic::Pill, "Isola", 0x2f7cf6),
+    (Ic::Palette, "Tema", 0xb052e0),
+    (Ic::PartlyCloudy, "Widget", 0x1ba6c9),
+    (Ic::Taskbar, "Barra delle applicazioni", 0x5a5fe0),
+    (Ic::Gear, "Generale", 0x74767f),
+    (Ic::Refresh, "Aggiornamenti", 0x2fa866),
+    (Ic::Apps, "Funzionalità", 0xe8833a),
+    (Ic::Info, "Informazioni", 0x4a8fbd),
+];
+/// Quello che la ricerca trova fuori dalle righe normali: pagina, scheda, sezione, nome, altre parole.
+const EXTRA: [(u32, u8, &str, &str, &str); 34] = [
+    (1, 0, "", "Elementi dell'isola", "mostrare nascondere ordine icone batteria rete lingua"),
+    (6, 0, "", "Temi", "scuro chiaro personalizzato colori"),
+    (6, 0, "TEMA", "Sfondo", "colore isola"),
+    (6, 0, "COLORE D'ACCENTO", "Colore d'accento", "evidenza windows"),
+    (6, 0, "SFONDO", "Materiale", "liquid glass vetro pieno trasparente"),
+    (6, 0, "SFONDO", "Colore del vetro", "tinta liquid glass"),
+    (6, 0, "SFONDO", "Sfocatura", "vetro liquid glass blur"),
+    (6, 0, "SFONDO", "Effetto lente", "vetro liquid glass rifrazione"),
+    (6, 0, "SFONDO", "Testo", "vetro chiaro scuro leggibile"),
+    (6, 0, "SFONDO", "Opacità", "trasparenza"),
+    (6, 0, "CARATTERE", "Carattere", "font scrittura"),
+    (6, 0, "SALVA E CONDIVIDI", "Salva e condividi", "esporta importa codice tema"),
+    (5, 0, "METEO", "Meteo", "città temperatura previsioni"),
+    (5, 1, "", "Cambio voce", "microfono discord effetti"),
+    (5, 1, "", "Ascolto di prova", "senti la voce cuffie"),
+    (5, 1, "VOCI", "Voci", "profonda acuta robot radio"),
+    (5, 1, "REGOLAZIONI", "Regolazioni", "tono timbro eco radio volume"),
+    (5, 1, "MICROFONO", "Microfono", "installa cambio voce"),
+    (5, 1, "DISCORD", "Discord", "voce chiamate"),
+    (5, 2, "", "Soundboard", "suoni effetti tasti"),
+    (5, 2, "", "Volume dei suoni", "soundboard"),
+    (5, 2, "", "Ascolto in cuffia", "soundboard suoni"),
+    (5, 3, "", "Clip attive", "registrazione schermo video replay"),
+    (5, 3, "", "Tasto di salvataggio", "clip scorciatoia combinazione"),
+    (5, 3, "", "Durata", "clip secondi minuti"),
+    (5, 3, "VIDEO", "Risoluzione", "clip 1080p 720p schermo"),
+    (5, 3, "VIDEO", "Fotogrammi", "clip fps 30 60"),
+    (5, 3, "VIDEO", "Qualità video", "clip peso"),
+    (5, 3, "AUDIO", "Audio del PC", "clip suono"),
+    (5, 3, "AUDIO", "Microfono nelle clip", "clip voce"),
+    (5, 3, "AUDIO", "Qualità audio", "clip kbps"),
+    (9, 0, "", "Funzionalità", "elenco cosa sa fare novità antivirus"),
+    (4, 0, "", "Informazioni", "versione licenza gesti"),
+    (4, 0, "GESTI", "Gesti", "mouse clic rotellina"),
+];
+
+thread_local! {
+    /// righe disegnate nell'ultimo fotogramma (nome, posto): la ricerca ci scorre fin sopra
+    static MARKS: std::cell::RefCell<Vec<(String, Rc)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn mark(t: &str, r: Rc) {
+    MARKS.with(|m| m.borrow_mut().push((t.to_string(), r)));
+}
+
+/// Una voce trovata dalla ricerca.
+#[derive(Clone)]
+struct Hit {
+    page: u32,
+    tab: u8,
+    group: String,
+    title: String,
+    /// tutto quello in cui cercare, minuscolo e senza accenti
+    words: String,
+}
+
+/// Minuscolo e senza accenti: "Funzionalità" si trova anche scrivendo "funzionalita".
+fn plain(s: &str) -> String {
+    s.to_lowercase()
+        .chars()
+        .map(|c| match c {
+            'à' | 'á' => 'a',
+            'è' | 'é' => 'e',
+            'ì' | 'í' => 'i',
+            'ò' | 'ó' => 'o',
+            'ù' | 'ú' => 'u',
+            '’' => '\'',
+            c => c,
+        })
+        .collect()
+}
+
+/// Voci che contengono tutte le parole cercate: prima quelle col nome che comincia così.
+fn matches(all: &[Hit], q: &str) -> Vec<Hit> {
+    let q = plain(q);
+    let words: Vec<&str> = q.split_whitespace().collect();
+    if words.is_empty() {
+        return Vec::new();
+    }
+    let mut v: Vec<(u8, &Hit)> = all
+        .iter()
+        .filter(|h| words.iter().all(|w| h.words.contains(w)))
+        .map(|h| {
+            let t = plain(&crate::i18n::tr(&h.title));
+            let rank = if t.starts_with(q.trim()) { 0 } else if words.iter().all(|w| t.contains(w)) { 1 } else { 2 };
+            (rank, h)
+        })
+        .collect();
+    v.sort_by_key(|x| x.0);
+    v.into_iter().map(|x| x.1.clone()).take(30).collect()
+}
+
+/// Finto sfondo del desktop dietro le anteprime.
+fn wallpaper(u: &Ui, r: Rc) {
+    let g = u.g();
+    g.grad_rr(r, 14.0, Col(0.16, 0.24, 0.46, 1.0), Col(0.42, 0.22, 0.44, 1.0));
+    if g.push_clip(r, 14.0, 1.0) {
+        g.circle(r.x + r.w * 0.16, r.y + r.h * 1.1, r.h * 0.75, Col(0.25, 0.62, 0.78, 0.28));
+        g.circle(r.x + r.w * 0.86, r.y - r.h * 0.1, r.h * 0.7, Col(0.95, 0.55, 0.45, 0.24));
+        g.circle(r.x + r.w * 0.62, r.y + r.h * 1.25, r.h * 0.6, Col(0.55, 0.40, 0.95, 0.22));
+        g.pop_clip();
+    }
+    g.stroke_rr(r.inset(0.5, 0.5), 13.5, Col(1.0, 1.0, 1.0, 0.10), 1.0);
+}
 
 // id dei controlli
 const NAV: u32 = 1; // 1..=4
@@ -171,6 +297,11 @@ struct Drag {
     moved: bool,
 }
 
+/// Larghezza di ogni scelta: almeno `min`, di più se un nome è lungo.
+fn opt_w(u: &Ui, opts: &[&str], min: f32) -> f32 {
+    opts.iter().map(|o| u.measure(o, 13.0, 600) + 26.0).fold(min, f32::max)
+}
+
 enum Row {
     Toggle(u32, &'static str, &'static str, bool),
     Seg(u32, &'static str, &'static str, &'static [&'static str], usize),
@@ -178,11 +309,36 @@ enum Row {
 }
 
 impl Row {
-    fn height(&self) -> f32 {
+    fn title(&self) -> &str {
         match self {
-            Row::Toggle(_, _, d, _) | Row::Seg(_, _, d, _, _) if d.is_empty() => 50.0,
-            _ => 64.0,
+            Row::Toggle(_, t, _, _) | Row::Seg(_, t, _, _, _) => t,
+            Row::Button(_, t, _, _, _) => t,
         }
+    }
+    fn desc(&self) -> &str {
+        match self {
+            Row::Toggle(_, _, d, _) | Row::Seg(_, _, d, _, _) => d,
+            Row::Button(_, _, d, _, _) => d,
+        }
+    }
+    /// Quanto spazio resta al testo, accanto al controllo.
+    fn text_w(&self, u: &Ui, w: f32) -> f32 {
+        match self {
+            Row::Toggle(..) => w - 110.0,
+            Row::Seg(_, _, _, opts, _) => w - Self::seg_w(u, opts, w) - 60.0,
+            Row::Button(_, _, _, lbl, _) => w - u.measure(lbl, 14.0, 500) - 100.0,
+        }
+    }
+    /// Larghezza di una scelta multipla: molte scelte si stringono per lasciare spazio al titolo.
+    fn seg_w(u: &Ui, opts: &[&str], w: f32) -> f32 {
+        (opts.len() as f32 * opt_w(u, opts, 96.0)).min(w - 240.0)
+    }
+    /// Altezza della riga: la descrizione va a capo invece di essere tagliata.
+    fn height(&self, u: &Ui, w: f32) -> f32 {
+        if self.desc().is_empty() {
+            return 52.0;
+        }
+        (12.0 + 21.0 + u.wrap_h(self.desc(), 12.5, 400, self.text_w(u, w)) + 13.0).max(64.0)
     }
 }
 
@@ -253,6 +409,16 @@ struct Settings {
     /// clip: si aspetta il tasto per salvare
     cbind: bool,
     smsg: String,
+    /// ricerca nel menu: testo, campo attivo, tutte le voci (raccolte quando serve), trovate
+    find: String,
+    find_on: bool,
+    index: Vec<Hit>,
+    hits: Vec<Hit>,
+    /// riga da raggiungere dopo un risultato (nome, sezione, tentativi) e riga da evidenziare
+    goto: Option<(String, String, u8)>,
+    flash: Option<(String, f32)>,
+    /// comparsa della pagina: 0 appena aperta, 1 ferma
+    enter: f32,
 }
 
 /// Apre le Impostazioni (o porta davanti quelle già aperte).
@@ -325,8 +491,23 @@ pub fn run() {
         sbind: None,
         cbind: false,
         smsg: String::new(),
+        find: String::new(),
+        find_on: false,
+        index: Vec::new(),
+        hits: Vec::new(),
+        goto: None,
+        flash: None,
+        enter: 1.0,
     };
     let mut s = s;
+    // prove: ricerca già scritta
+    if let Ok(q) = std::env::var("DI_FIND") {
+        s.find = q;
+        s.find_changed();
+        if std::env::var_os("DI_FIND_GO").is_some() {
+            s.find_open(0);
+        }
+    }
     if page == 8 {
         s.check_updates();
     }
@@ -369,8 +550,157 @@ impl Settings {
     }
 
     fn rows(&self) -> Vec<(&'static str, Vec<Row>)> {
+        self.rows_of(self.page)
+    }
+
+    /// Tutte le voci in cui cercare (anche in inglese, se l'interfaccia lo è).
+    fn build_index(&self) -> Vec<Hit> {
+        let tr = |s: &str| crate::i18n::tr(s).into_owned();
+        let hit = |page: u32, tab: u8, group: &str, title: &str, more: &str| {
+            let name = PAGES[ORDER.iter().position(|&p| p == page).unwrap_or(0)].1;
+            Hit {
+                page,
+                tab,
+                group: group.to_string(),
+                title: title.to_string(),
+                words: plain(&format!("{title} {} {more} {} {group} {} {name} {}", tr(title), tr(more), tr(group), tr(name))),
+            }
+        };
+        let mut v = Vec::new();
+        for (i, p) in ORDER.iter().enumerate() {
+            v.push(hit(*p, self.wtab, "", PAGES[i].1, ""));
+        }
+        for p in [1, 2, 3, 8] {
+            for (g, rows) in self.rows_of(p) {
+                for r in rows {
+                    let id = match &r {
+                        Row::Toggle(i, ..) | Row::Seg(i, ..) | Row::Button(i, ..) => *i,
+                    };
+                    if !(B_UVER..B_UVER + 300).contains(&id) {
+                        v.push(hit(p, 0, g, r.title(), r.desc()));
+                    }
+                }
+            }
+        }
+        for (p, tab, g, t, more) in EXTRA {
+            // le pagine ci sono già
+            if v.iter().all(|h| h.page != p || h.title != t) {
+                v.push(hit(p, tab, g, t, more));
+            }
+        }
+        v
+    }
+
+    fn find_changed(&mut self) {
+        if self.index.is_empty() {
+            self.index = self.build_index();
+        }
+        self.hits = matches(&self.index, &self.find);
+        self.scroll[FIND_I] = 0.0;
+        self.scroll_to[FIND_I] = 0.0;
+    }
+
+    fn finding(&self) -> bool {
+        !self.find.trim().is_empty()
+    }
+
+    fn find_close(&mut self) {
+        self.find.clear();
+        self.find_on = false;
+        self.hits.clear();
+        self.index.clear();
+    }
+
+    /// Apre la pagina di un risultato e scorre fino alla sua riga.
+    fn find_open(&mut self, i: usize) {
+        let Some(h) = self.hits.get(i).cloned() else { return };
+        self.find_close();
+        if h.page == 5 {
+            self.wtab = h.tab;
+        }
+        self.go(h.page);
+        let p = (h.page as usize - 1).min(9);
+        self.scroll[p] = 0.0;
+        self.scroll_to[p] = 0.0;
+        self.goto = Some((h.title, h.group, 0));
+    }
+
+    /// Cambia pagina.
+    fn go(&mut self, page: u32) {
+        if self.page != page || self.finding() {
+            self.enter = 0.0;
+        }
+        self.find_close();
+        self.goto = None;
+        self.page = page;
+        // la scelta del monitor vale per le pagine Isola e Tema; nelle altre si cambiano
+        // le impostazioni comuni
+        self.apply_mon_scope();
+        if self.page == 8 && self.upd_list.is_none() {
+            self.check_updates();
+        }
+        self.pick = None;
+        self.naming = false;
+    }
+
+    /// Un carattere scritto nella ricerca.
+    fn find_char(&mut self, ch: char) -> bool {
+        match ch {
+            '\u{8}' => {
+                self.find.pop();
+            }
+            '\r' => {
+                self.find_open(0);
+                return true;
+            }
+            '\u{1b}' => {
+                self.find_close();
+                return true;
+            }
+            '\u{16}' => self.find += &sys::clipboard_text().unwrap_or_default().replace(['\r', '\n'], " ").chars().take(40).collect::<String>(),
+            c if !c.is_control() && self.find.chars().count() < 40 => self.find.push(c),
+            _ => return false,
+        }
+        self.find_changed();
+        true
+    }
+
+    /// Risultati della ricerca, al posto della pagina.
+    fn draw_hits(&mut self, u: &mut Ui, x: f32, mut y: f32, w: f32) -> f32 {
+        if self.hits.is_empty() {
+            u.card(Rc::new(x, y, w, 96.0));
+            u.text("Nessun risultato", 15.0, 600, x, y + 24.0, w, 24.0, Al::C, FG);
+            u.text("Prova con un'altra parola", 12.5, 400, x, y + 50.0, w, 20.0, Al::C, MUTED);
+            return y + 110.0;
+        }
+        const RH: f32 = 58.0;
+        u.card(Rc::new(x, y, w, RH * self.hits.len() as f32));
+        for (i, h) in self.hits.iter().enumerate() {
+            let id = FIND_R + i as u32;
+            let r = Rc::new(x, y, w, RH);
+            let hv = u.hover(id);
+            if hv > 0.01 {
+                u.g().fill_rr(r.inset(4.0, 4.0), 9.0, Col(1.0, 1.0, 1.0, 0.06 * hv));
+            }
+            if i > 0 {
+                u.g().fill_rr(Rc::new(x + 58.0, y, w - 74.0, 1.0), 0.0, LINE);
+            }
+            let (ic, name, c) = PAGES[ORDER.iter().position(|&p| p == h.page).unwrap_or(0)];
+            u.badge(ic, Rc::new(x + 16.0, y + 15.0, 28.0, 28.0), theme::col(c, 1.0));
+            u.text(&h.title, 14.0, 500, x + 58.0, y + 9.0, w - 110.0, 20.0, Al::L, FG);
+            let tr = |s: &str| crate::i18n::tr(s).into_owned();
+            let place = if h.page == 5 { format!("{} › {}", tr(name), tr(["Meteo", "Cambio voce", "Soundboard", "Clip"][h.tab.min(3) as usize])) } else { tr(name) };
+            u.text(&place, 12.0, 400, x + 58.0, y + 30.0, w - 110.0, 18.0, Al::L, MUTED);
+            u.text("›", 20.0, 400, x + w - 40.0, y - 2.0, 24.0, RH, Al::C, MUTED.a(0.5 + 0.4 * hv));
+            u.zone(r, id);
+            y += RH;
+        }
+        y + 26.0
+    }
+
+    fn rows_of(&self, page: u32) -> Vec<(&'static str, Vec<Row>)> {
         let c = &self.c;
-        match self.page {
+        match page {
             1 => vec![
                 (
                     "ASPETTO",
@@ -554,42 +884,43 @@ impl Settings {
     fn draw_groups(&mut self, u: &mut Ui, x: f32, mut y: f32, w: f32, groups: Vec<(&'static str, Vec<Row>)>) -> f32 {
         for (title, rows) in groups {
             if !title.is_empty() {
-                u.text(title, 11.0, 700, x + 2.0, y, w, 18.0, Al::L, MUTED);
-                y += 24.0;
+                y = Self::section(u, title, x, y, w);
             }
-            let total: f32 = rows.iter().map(|r| r.height()).sum();
+            let hs: Vec<f32> = rows.iter().map(|r| r.height(u, w)).collect();
+            let total: f32 = hs.iter().sum();
             let card = Rc::new(x, y, w, total);
             u.card(card);
             let mut ry = y;
             for (i, r) in rows.iter().enumerate() {
-                let rh = r.height();
+                let rh = hs[i];
+                mark(r.title(), Rc::new(x, ry, w, rh));
+                let tw = r.text_w(u, w);
                 if i > 0 {
                     u.g().fill_rr(Rc::new(x + 16.0, ry, w - 32.0, 1.0), 0.0, LINE);
                 }
                 let right = x + w - 18.0;
-                let label = |u: &mut Ui, t: &str, d: &str, top: f32, h: f32, tw: f32| {
+                let label = |u: &mut Ui, t: &str, d: &str, top: f32, h: f32| {
                     if d.is_empty() {
                         u.text(t, 14.0, 500, x + 18.0, top, tw, h, Al::L, FG);
                     } else {
                         u.text(t, 14.0, 500, x + 18.0, top + 12.0, tw, 20.0, Al::L, FG);
-                        u.text(d, 12.5, 400, x + 18.0, top + 33.0, tw, 18.0, Al::L, MUTED);
+                        u.wrap(d, 12.5, 400, x + 18.0, top + 33.0, tw, MUTED);
                     }
                 };
                 match r {
                     Row::Toggle(id, t, d, on) => {
-                        label(u, t, d, ry, rh, w - 110.0);
+                        label(u, t, d, ry, rh);
                         u.zone(Rc::new(x, ry, w - 76.0, rh), *id);
                         u.toggle(*id, right, ry + rh / 2.0, *on);
                     }
                     Row::Seg(base, t, d, opts, sel) => {
-                        // molte scelte: si stringono per lasciare spazio al titolo
-                        let sw = ((opts.len() as f32) * 96.0).min(w - 240.0);
-                        label(u, t, d, ry, rh, w - sw - 60.0);
+                        let sw = Row::seg_w(u, opts, w);
+                        label(u, t, d, ry, rh);
                         u.segmented(*base, Rc::new(right - sw, ry + rh / 2.0 - 16.0, sw, 32.0), opts, *sel);
                     }
                     Row::Button(id, t, d, lbl, primary) => {
                         let bw = u.measure(lbl, 14.0, 500) + 40.0;
-                        label(u, t, d, ry, rh, w - bw - 60.0);
+                        label(u, t, d, ry, rh);
                         u.button(*id, Rc::new(right - bw, ry + rh / 2.0 - 17.0, bw, 34.0), lbl, *primary, true);
                     }
                 }
@@ -610,11 +941,28 @@ impl Screen for Settings {
         "Impostazioni ClaylandUI".into()
     }
 
+    fn min_size(&self) -> Option<(f32, f32)> {
+        Some(MIN)
+    }
+
     fn key(&mut self, vk: u32, _u: &mut Ui) -> bool {
         self.page == 5 && (self.sound_key(vk) || self.clip_key(vk))
     }
 
     fn char(&mut self, ch: char, u: &mut Ui) -> bool {
+        // Ctrl+F, o scrivendo nelle pagine senza campi di testo: si cerca
+        if ch == '\u{6}' {
+            self.find_on = true;
+            u.redraw();
+            return true;
+        }
+        let start = !matches!(self.page, 5 | 6) && !ch.is_control() && !ch.is_whitespace();
+        if self.find_on || self.finding() || start {
+            self.find_on = true;
+            let used = self.find_char(ch);
+            u.redraw();
+            return used;
+        }
         if self.page == 5 && self.vnaming {
             match ch {
                 '\u{8}' => {
@@ -750,8 +1098,8 @@ impl Screen for Settings {
         if u.mouse.0 < SIDE {
             return;
         }
-        let i = (self.page as usize - 1).min(9);
-        let max = (self.content_h - H + 24.0).max(0.0);
+        let i = self.scroll_i();
+        let max = (self.content_h - u.h + 24.0).max(0.0);
         self.scroll_to[i] = (self.scroll_to[i] - d * 72.0).clamp(0.0, max);
         u.keep_animating();
     }
@@ -761,22 +1109,18 @@ impl Screen for Settings {
     }
 
     fn click(&mut self, id: u32, u: &mut Ui) {
+        self.find_on = id == FIND_F;
         match id {
+            FIND_F => {}
+            FIND_X => self.find_close(),
+            n if (FIND_R..FIND_R + 30).contains(&n) => self.find_open((n - FIND_R) as usize),
             n if (V_PRESET..V_PDEL + 40).contains(&n) || (V_ON..V_SL).contains(&n) => self.voice_click(n),
             n if (V_MIC..V_MIC + 20).contains(&n) => self.voice_toggle((n - V_MIC) as usize),
             n if (SB_PLAY..=SB_HEAR).contains(&n) => self.sound_click(n, u),
             n if (CL_ON..CL_END).contains(&n) => self.clip_click(n, u),
             n if (GL_MAT..GL_END).contains(&n) && n != GL_OPA => self.glass_click(n),
             n if (NAV..NAV + ORDER.len() as u32).contains(&n) => {
-                self.page = ORDER[(n - NAV) as usize];
-                // la scelta del monitor vale per le pagine Isola e Tema; nelle altre si cambiano
-                // le impostazioni comuni
-                self.apply_mon_scope();
-                if self.page == 8 && self.upd_list.is_none() {
-                    self.check_updates();
-                }
-                self.pick = None;
-                self.naming = false;
+                self.go(ORDER[(n - NAV) as usize]);
             }
             n if (700..900).contains(&n) => self.theme_click(n, u),
             n if (S_MON..S_MON + 17).contains(&n) => {
@@ -915,34 +1259,55 @@ impl Screen for Settings {
     }
 
     fn draw(&mut self, u: &mut Ui) {
+        let (win_w, win_h) = (u.w, u.h);
+        MARKS.with(|m| m.borrow_mut().clear());
         // barra laterale
-        u.g().fill_rr(Rc::new(0.0, 0.0, SIDE, H), 0.0, Col(0.0, 0.0, 0.0, if u.mica { 0.18 } else { 0.25 }));
-        let _a = u.accent;
+        u.g().fill_rr(Rc::new(0.0, 0.0, SIDE, win_h), 0.0, Col(0.0, 0.0, 0.0, if u.mica { 0.18 } else { 0.25 }));
+        u.g().fill_rr(Rc::new(SIDE - 1.0, 0.0, 1.0, win_h), 0.0, Col(1.0, 1.0, 1.0, 0.05));
         // il logo del programma: l'isola con la chiave inglese
-        u.g().logo(Rc::new(18.0, 22.0, 48.0, 48.0));
-        u.text("ClaylandUI", 15.0, 700, 72.0, 28.0, SIDE - 80.0, 20.0, Al::L, FG);
-        u.text("Impostazioni", 12.5, 400, 72.0, 47.0, SIDE - 80.0, 18.0, Al::L, MUTED);
-        let items = [
-            (Ic::Pill, "Isola"),
-            (Ic::Palette, "Tema"),
-            (Ic::PartlyCloudy, "Widget"),
-            (Ic::Taskbar, "Barra delle applicazioni"),
-            (Ic::Gear, "Generale"),
-            (Ic::Refresh, "Aggiornamenti"),
-            (Ic::Apps, "Funzionalità"),
-            (Ic::Info, "Informazioni"),
-        ];
-        for (i, (ic, l)) in items.iter().enumerate() {
-            u.nav(NAV + i as u32, Rc::new(12.0, 96.0 + i as f32 * 42.0, SIDE - 24.0, 38.0), *ic, l, self.page == ORDER[i]);
+        u.g().logo(Rc::new(16.0, 14.0, 44.0, 44.0));
+        u.text("ClaylandUI", 15.0, 700, 66.0, 18.0, SIDE - 74.0, 20.0, Al::L, FG);
+        u.text("Impostazioni", 12.5, 400, 66.0, 37.0, SIDE - 74.0, 18.0, Al::L, MUTED);
+        // ricerca
+        let fr = Rc::new(12.0, 70.0, SIDE - 24.0, 34.0);
+        u.g().fill_rr(fr, 9.0, Col(1.0, 1.0, 1.0, if self.find_on { 0.09 } else { 0.06 }));
+        u.g().stroke_rr(fr.inset(0.5, 0.5), 8.5, if self.find_on { u.accent.a(0.9) } else { LINE }, 1.0);
+        u.icon(Ic::Search, 14.0, Rc::new(fr.x + 9.0, fr.y, 18.0, fr.h), MUTED);
+        let tx = fr.x + 34.0;
+        u.zone(fr, FIND_F);
+        if self.find.is_empty() {
+            u.text("Cerca un'impostazione", 13.0, 400, tx, fr.y, fr.w - 40.0, fr.h, Al::L, MUTED.a(0.8));
+        } else {
+            u.text(&self.find, 13.0, 400, tx, fr.y, fr.w - 64.0, fr.h, Al::L, FG);
+            let xr = Rc::new(fr.x + fr.w - 30.0, fr.y, 26.0, fr.h);
+            u.icon(Ic::Close, 10.0, xr, MUTED);
+            u.zone(xr, FIND_X);
         }
-        u.text(&format!("Versione {}", env!("CARGO_PKG_VERSION")), 11.5, 400, 24.0, H - 34.0, SIDE - 30.0, 18.0, Al::L, MUTED.a(0.7));
+        if self.find_on {
+            let cw = if self.find.is_empty() { 0.0 } else { u.measure(&self.find, 13.0, 400) + 1.0 };
+            u.g().fill_rr(Rc::new((tx + cw).min(fr.x + fr.w - 32.0), fr.y + 9.0, 1.5, 16.0), 0.0, FG);
+        }
+        // l'evidenza scorre fino alla pagina scelta
+        const NAV_Y: f32 = 116.0;
+        let finding = self.finding();
+        let sel = ORDER.iter().position(|&p| p == self.page).unwrap_or(0) as f32;
+        let at = u.ease(NAV, sel);
+        if !finding {
+            let hr = Rc::new(12.0, NAV_Y + at * 41.0, SIDE - 24.0, 38.0);
+            u.g().fill_rr(hr, 9.0, Col(1.0, 1.0, 1.0, 0.09));
+            u.g().fill_rr(Rc::new(hr.x, hr.y + 11.0, 3.0, 16.0), 1.5, u.accent);
+        }
+        for (i, (ic, l, c)) in PAGES.iter().enumerate() {
+            u.nav(NAV + i as u32, Rc::new(12.0, NAV_Y + i as f32 * 41.0, SIDE - 24.0, 38.0), *ic, l, !finding && self.page == ORDER[i], theme::col(*c, 1.0));
+        }
+        u.text(&format!("Versione {}", env!("CARGO_PKG_VERSION")), 11.5, 400, 24.0, win_h - 32.0, SIDE - 30.0, 18.0, Al::L, MUTED.a(0.7));
 
         // contenuto (scorrevole)
-        let x = SIDE + 32.0;
-        let w = W - x - 32.0;
-        let i = (self.page as usize - 1).min(9);
+        let w = (win_w - SIDE - 64.0).min(MAX_W);
+        let x = (SIDE + (win_w - SIDE - w) / 2.0).round();
+        let i = self.scroll_i();
         // scorrimento morbido: ogni fotogramma copre una parte della strada che manca
-        let max = (self.content_h - H + 24.0).max(0.0);
+        let max = (self.content_h - win_h + 24.0).max(0.0);
         self.scroll_to[i] = self.scroll_to[i].clamp(0.0, max.max(self.scroll[i].min(self.scroll_to[i])));
         let left = self.scroll_to[i] - self.scroll[i];
         if left.abs() > 0.5 {
@@ -954,12 +1319,19 @@ impl Screen for Settings {
             self.scroll[i] = self.scroll_to[i];
         }
         let sc = self.scroll[i];
-        let clip = Rc::new(SIDE, 0.0, W - SIDE, H);
-        u.g().push_clip(clip, 0.0, 1.0);
-        let mut y = 28.0 - sc;
-        u.text(TITLES[i], 26.0, 700, x, y, w, 36.0, Al::L, FG);
-        y += 54.0;
+        let clip = Rc::new(SIDE, 0.0, win_w - SIDE, win_h);
+        // la pagina nuova sale piano mentre compare
+        if self.enter < 1.0 {
+            self.enter = (self.enter + u.dt.clamp(0.004, 0.05) / 0.2).min(1.0);
+            u.keep_animating();
+        }
+        let e = 1.0 - (1.0 - self.enter).powi(3);
+        u.g().push_clip(clip, 0.0, e);
+        let mut y = 28.0 - sc + 14.0 * (1.0 - e);
+        u.text(if finding { "Risultati" } else { TITLES[i] }, 28.0, 700, x, y, w, 38.0, Al::L, FG);
+        y += 58.0;
         match self.page {
+            _ if finding => y = self.draw_hits(u, x, y, w),
             1 => {
                 y = self.draw_mon_picker(u, x, y, w);
                 // anteprima dal vivo: gli elementi si trascinano per riordinarli
@@ -986,11 +1358,10 @@ impl Screen for Settings {
             }
             2 => {
                 // anteprima della barra
-                let pv = Rc::new(x, y, w, 96.0);
-                u.g().fill_rr(pv, 12.0, Col(1.0, 1.0, 1.0, 0.03));
-                u.g().stroke_rr(pv.inset(0.5, 0.5), 11.5, LINE, 1.0);
+                let pv = Rc::new(x, y, w, 112.0);
+                wallpaper(u, pv);
                 self.dock_preview(u, pv);
-                y += 96.0 + 24.0;
+                y += pv.h + 24.0;
                 y = self.draw_rows(u, x, y, w);
             }
             3 | 8 => y = self.draw_rows(u, x, y, w),
@@ -1020,7 +1391,11 @@ impl Screen for Settings {
                     } else {
                         let tw = w - 80.0;
                         let h = u.wrap_h(t, 13.5, 400, tw);
-                        u.wrap(t, 13.5, 400, x + 40.0, y, tw, MUTED);
+                        if h < 24.0 {
+                            u.text(t, 13.5, 400, x, y, w, h, Al::C, MUTED);
+                        } else {
+                            u.wrap(t, 13.5, 400, x + 40.0, y, tw, MUTED);
+                        }
                         y += h + 12.0;
                     }
                 }
@@ -1028,8 +1403,7 @@ impl Screen for Settings {
                 u.text(&format!("Versione {}", env!("CARGO_PKG_VERSION")), 12.5, 600, x, y, w, 20.0, Al::C, MUTED);
                 y += 40.0;
                 // gesti: tutto quello che si può fare senza aprire il pannello
-                u.text("GESTI", 11.0, 700, x + 2.0, y, w, 18.0, Al::L, MUTED);
-                y += 24.0;
+                y = Self::section(u, "GESTI", x, y, w);
                 let gesti = [
                     ("Mouse sull'isola", "Si allarga e mostra i controlli"),
                     ("Clic su un controllo", "Lo apre; la freccia ti riporta indietro"),
@@ -1057,19 +1431,52 @@ impl Screen for Settings {
                 y += 30.0;
             }
         }
+        // riga trovata con la ricerca: si illumina e poi si spegne
+        if let Some((t, left)) = self.flash.take() {
+            if let Some(r) = MARKS.with(|m| m.borrow().iter().find(|k| k.0 == t).map(|k| k.1)) {
+                let k = (left / 0.5).min(1.0);
+                u.g().fill_rr(r.inset(2.0, 2.0), 10.0, u.accent.a(0.16 * k));
+                u.g().stroke_rr(r.inset(2.0, 2.0), 10.0, u.accent.a(0.9 * k), 1.5);
+            }
+            if left > u.dt {
+                self.flash = Some((t, left - u.dt));
+                u.keep_animating();
+            }
+        }
         u.g().pop_clip();
         self.content_h = y + sc;
+        let max = (self.content_h - win_h + 24.0).max(0.0);
+        if let Some((t, g, n)) = self.goto.take() {
+            let at = MARKS.with(|m| {
+                let m = m.borrow();
+                m.iter().find(|k| k.0 == t).or_else(|| m.iter().find(|k| !g.is_empty() && k.0 == g)).cloned()
+            });
+            if let Some((name, r)) = at {
+                self.scroll_to[i] = (r.y + sc - win_h * 0.3).clamp(0.0, max);
+                self.flash = Some((name, 1.8));
+            } else if n < 2 {
+                self.goto = Some((t, g, n + 1));
+            }
+            u.keep_animating();
+        }
         // indicatore di scorrimento
-        let max = (self.content_h - H + 24.0).max(0.0);
         if max > 0.0 {
-            let vh = H * H / self.content_h;
-            let vy = (H - vh) * (sc / max);
-            u.g().fill_rr(Rc::new(W - 7.0, vy + 4.0, 3.0, vh - 8.0), 1.5, Col(1.0, 1.0, 1.0, 0.18));
+            let vh = win_h * win_h / self.content_h;
+            let vy = (win_h - vh) * (sc / max);
+            u.g().fill_rr(Rc::new(win_w - 7.0, vy + 4.0, 3.0, vh - 8.0), 1.5, Col(1.0, 1.0, 1.0, 0.18));
         }
     }
 }
 
 impl Settings {
+    fn scroll_i(&self) -> usize {
+        if self.finding() {
+            FIND_I
+        } else {
+            (self.page as usize - 1).min(8)
+        }
+    }
+
     fn check_updates(&mut self) {
         if self.upd_rx.is_some() {
             return;
@@ -1283,7 +1690,7 @@ impl Settings {
         }
         let modes = ["Si nasconde quando una finestra la copre", "Sempre visibile", "Nascosta: riappare col mouse in basso"];
         let note = if c.dock { modes[c.dock_hide.min(2) as usize] } else { "Spenta: c'è la barra di Windows" };
-        u.text(note, 11.5, 500, pv.x, pv.y + pv.h - 24.0, pv.w, 16.0, Al::C, MUTED.a(0.8));
+        u.text(note, 11.5, 500, pv.x, pv.y + pv.h - 24.0, pv.w, 16.0, Al::C, Col(1.0, 1.0, 1.0, 0.85));
     }
 }
 
@@ -1637,10 +2044,15 @@ impl Settings {
 
     fn island_preview(&mut self, u: &mut Ui, pv: Rc) {
         let c = self.c;
-        let pal = theme::of(&c);
+        let mut pal = theme::of(&c);
+        if c.glass {
+            // vetro: velo del colore scelto, testo come nell'isola vera
+            pal = theme::glass_pal(c.glass_text == 2);
+            pal.bg = if c.glass_tint_on { theme::col(c.glass_tint, c.glass_tint_a as f32 / 100.0) } else { Col(1.0, 1.0, 1.0, 0.16) };
+            pal.ink = Col::WHITE;
+        }
         let a = self.accent_col();
-        u.g().fill_rr(pv, 12.0, Col(1.0, 1.0, 1.0, 0.03));
-        u.g().stroke_rr(pv.inset(0.5, 0.5), 11.5, LINE, 1.0);
+        wallpaper(u, pv);
         u.g().set_family(Some(&self.font));
         let k = [0.88, 1.0, 1.15][c.island_size.min(2) as usize] * 1.1;
         if self.imode == 2 {
@@ -1648,7 +2060,7 @@ impl Settings {
             u.g().set_family(None);
             return;
         }
-        u.text("Trascina nell'anteprima o tra le schede per cambiare l'ordine", 11.5, 500, pv.x, pv.y + pv.h - 26.0, pv.w, 18.0, Al::C, MUTED.a(0.75));
+        u.text("Trascina nell'anteprima o tra le schede per cambiare l'ordine", 11.5, 500, pv.x, pv.y + pv.h - 26.0, pv.w, 18.0, Al::C, Col(1.0, 1.0, 1.0, 0.8));
         if self.imode == 0 {
         // --- isola a riposo
         let items: Vec<(u8, f32)> = c.pill_order.iter().filter(|&&it| c.pill_on(it)).map(|&it| (it, [46.0, 112.0, 24.0, 22.0, 24.0, 26.0][it as usize] * k)).collect();
@@ -1723,6 +2135,9 @@ impl Settings {
             } else if u.hot == Some(D_QUICK + it as u32) && self.drag.is_none() {
                 u.g().fill_rr(cell, 10.0, pal.ink.a(0.08));
             }
+            // le stesse capsule dell'isola vera
+            let cw = iw - 4.0 * k;
+            u.g().fill_rr(Rc::new(ix + 2.0 * k, qr.y + (qh - 28.0 * k) / 2.0, cw, 28.0 * k), 14.0 * k, pal.ink.a(0.10));
             quick_item(u, it, ix, qr.y, qh, k, &pal);
             self.parts.push((1, it, ix, iw));
             u.zone(cell, D_QUICK + it as u32);
@@ -1895,6 +2310,7 @@ impl Settings {
     // ---------- pagina Tema ----------
 
     fn section(u: &mut Ui, t: &str, x: f32, y: f32, w: f32) -> f32 {
+        mark(t, Rc::new(x - 6.0, y - 4.0, w + 12.0, 26.0));
         u.text(t, 11.0, 700, x + 2.0, y, w, 18.0, Al::L, MUTED);
         y + 24.0
     }
@@ -2839,7 +3255,8 @@ impl Settings {
     /// Riga di una scheda: nome a sinistra, scelte a destra.
     #[allow(clippy::too_many_arguments)]
     fn seg_row(u: &mut Ui, id: u32, x: f32, y: f32, w: f32, rh: f32, label: &str, opts: &[&str], sel: usize) {
-        let sw = (opts.len() as f32 * 76.0).min(w - 36.0 - 170.0);
+        mark(label, Rc::new(x, y, w, rh));
+        let sw = (opts.len() as f32 * opt_w(u, opts, 76.0)).min(w - 36.0 - 170.0);
         u.text(label, 14.0, 500, x + 18.0, y, w - sw - 40.0, rh, Al::L, FG);
         u.segmented(id, Rc::new(x + w - 18.0 - sw, y + (rh - 32.0) / 2.0, sw, 32.0), opts, sel);
     }
@@ -3158,5 +3575,33 @@ impl Settings {
         let bw = u.measure("Apri le impostazioni voce di Discord", 14.0, 500) + 40.0;
         u.button(V_DISCORD, Rc::new(x + 18.0, y + ch - 16.0 - 36.0, bw, 36.0), "Apri le impostazioni voce di Discord", true, true);
         y + ch + 26.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hit(title: &str, words: &str) -> Hit {
+        Hit { page: 1, tab: 0, group: String::new(), title: title.into(), words: plain(&format!("{title} {words}")) }
+    }
+
+    #[test]
+    fn ricerca_senza_accenti_e_prima_il_nome() {
+        let all = [hit("Sfondo", "opacità vetro"), hit("Opacità", ""), hit("Colore del vetro", "opacità")];
+        let r = matches(&all, "OPACITA");
+        assert_eq!(r[0].title, "Opacità");
+        assert_eq!(r.len(), 3);
+        assert_eq!(matches(&all, "vetro col").len(), 1);
+        assert!(matches(&all, "  ").is_empty());
+    }
+
+    #[test]
+    fn ogni_voce_della_ricerca_ha_una_pagina() {
+        for (p, tab, _, t, _) in EXTRA {
+            assert!(ORDER.contains(&p), "{t}");
+            assert!(tab == 0 || p == 5, "{t}");
+        }
+        assert_eq!(PAGES.len(), ORDER.len());
     }
 }

@@ -304,7 +304,7 @@ struct View {
     gl: Option<(Vec<crate::glass::Shape>, crate::glass::Params)>,
     gl_used: bool,
     /// sagoma della finestra dell'ultimo disegno (SetWindowRgn costa: solo se cambia)
-    rgn_key: [i32; 8],
+    rgn_key: [i32; 9],
 }
 
 /// Un pezzo della barra.
@@ -1010,7 +1010,7 @@ impl Dock {
                     snap: None,
                     gl: None,
                     gl_used: false,
-                    rgn_key: [0; 8],
+                    rgn_key: [0; 9],
                 });
             }
         }
@@ -1728,15 +1728,17 @@ impl Dock {
         let s = v.scale;
         let key = {
             let t = v.tip.unwrap_or(Rc::new(0.0, 0.0, 0.0, 0.0));
-            [(bar.x * s) as i32, (bar.y * s) as i32, ((bar.x + bar.w) * s) as i32, ((bar.y + bar.h) * s) as i32, (t.x * s) as i32, (t.y * s) as i32, (t.w * s) as i32, (t.h * s) as i32]
+            [(bar.x * s) as i32, (bar.y * s) as i32, ((bar.x + bar.w) * s) as i32, ((bar.y + bar.h) * s) as i32, (t.x * s) as i32, (t.y * s) as i32, (t.w * s) as i32, (t.h * s) as i32, glassed as i32]
         };
         if key != v.rgn_key {
             v.rgn_key = key;
             unsafe {
             // un po' più larga della barra: la sagoma della finestra è a scalini e taglierebbe la
             // sfumatura del bordo (riflesso del vetro "pixellato")
-            let rad = (radius() * 2.0 * s).round() as i32 + 6;
-            let rgn = CreateRoundRectRgn((bar.x * s) as i32 - 2, (bar.y * s) as i32 - 2, ((bar.x + bar.w) * s) as i32 + 3, ((bar.y + bar.h) * s) as i32 + 3, rad, rad);
+            // (col vetro anche la sua ombra)
+            let m = if glassed { (4.0 * s).round() as i32 } else { 2 };
+            let rad = (radius() * 2.0 * s).round() as i32 + 2 + 2 * m;
+            let rgn = CreateRoundRectRgn((bar.x * s) as i32 - m, (bar.y * s) as i32 - m, ((bar.x + bar.w) * s) as i32 + m + 1, ((bar.y + bar.h) * s) as i32 + m + 1, rad, rad);
             if let Some(tr) = v.tip {
                 let t = CreateRoundRectRgn((tr.x * s) as i32, (tr.y * s) as i32, ((tr.x + tr.w) * s) as i32 + 1, ((tr.y + tr.h) * s) as i32 + 1, (30.0 * s) as i32, (30.0 * s) as i32);
                 CombineRgn(rgn, rgn, t, RGN_OR);

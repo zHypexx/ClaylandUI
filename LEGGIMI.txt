@@ -24,6 +24,7 @@ INSTALLAZIONE
 COME SI USA
 -----------
 - Mouse sull'isola: si allarga e mostra i controlli.
+  Fermandoti su un'icona ne leggi nome e stato; quelle accese sono colorate.
 - Clic su un controllo: si apre lì nell'isola. La freccia in alto a sinistra ti riporta
   ai controlli.
 - Clic sull'isola: apre il pannello.
@@ -37,6 +38,8 @@ COME SI USA
 - Tasto destro sull'isola: Impostazioni ed Esci.
 - Nei giochi e nei video a schermo intero l'isola si nasconde: porta il mouse in alto
   al centro per farla tornare.
+
+Non trovi un'impostazione? Scrivila nel campo di ricerca in alto a sinistra (o Ctrl+F).
 
 Cosa compare e dove lo decidi in Impostazioni > Isola, per ogni elemento:
 - "Sempre in vista": nella pillola, accanto all'ora;
@@ -58,7 +61,7 @@ GLI ELEMENTI
 - Lingua: passa alla lingua successiva della tastiera.
 - Cambio voce: accendi/spegni e scegli la voce (vedi sotto).
 - App in background: le icone vicino all'orologio di Windows (clic e tasto destro).
-- Meteo: scegli la città in Impostazioni > Meteo. Dati MET Norway (CC BY 4.0),
+- Meteo: scegli la città in Impostazioni > Widget. Dati MET Norway (CC BY 4.0),
   ricerca città con OpenStreetMap: ricevono solo il nome o le coordinate.
 - CPU e RAM: clic = Gestione attività. Si leggono solo quando sono visibili.
 - Timer: 1, 5, 10, 25 minuti o cronometro.
@@ -71,7 +74,7 @@ GLI ELEMENTI
 
 CAMBIO VOCE
 -----------
-Impostazioni > Voce. Cambia la voce in tempo reale in tutte le app (Discord, giochi,
+Impostazioni > Widget > Cambio voce. Cambia la voce in tempo reale in tutte le app (Discord, giochi,
 Teams…), senza microfoni virtuali: l'effetto si aggiunge al microfono vero.
 1. In fondo, "Attiva" sul microfono che usi (quello predefinito, di solito).
    Windows chiede il permesso di amministratore e l'audio si ferma un paio di secondi.
@@ -97,7 +100,7 @@ Vale per isola, barra e anteprime delle finestre.
 
 BARRA DELLE APPLICAZIONI (SE VUOI)
 ---------------------------------
-Impostazioni > Barra delle applicazioni > "Usa questa barra".
+Impostazioni > Barra delle applicazioni > "Barra di ClaylandUI".
 Start e Mostra desktop a sinistra, Cestino a destra, al centro le app aggiunte e aperte.
 Clic: apre, porta davanti o riduce. Clic centrale: nuova finestra.
 Tasto destro: finestre aperte, aggiungi/togli dalla barra, chiudi.

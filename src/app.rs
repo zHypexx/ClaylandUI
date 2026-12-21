@@ -53,6 +53,8 @@ const T_SOUNDERR: usize = 17;
 const T_BTREF: usize = 18;
 /// secondo passaggio del vetro (luminosità da rileggere)
 const T_GLASS: usize = 19;
+/// nome del controllo sotto il mouse (compare dopo un attimo, sparisce poco dopo)
+const T_TIP: usize = 20;
 const T_BENCH: usize = 98;
 /// durata dello scorrimento del pannello per ogni scatto della rotellina
 const SCROLL_DUR: f32 = 0.2;
@@ -89,6 +91,8 @@ fn iside() -> bool {
     crate::cfg::edge_vertical(iedge())
 }
 const H_QUICK: f32 = 44.0;
+/// velo dietro i controlli rapidi spenti
+const QBG: f32 = 0.09;
 const W_EXP: f32 = 500.0;
 const PAD_X: f32 = 18.0;
 
@@ -271,6 +275,19 @@ impl<'a> Dr<'a> {
             self.zone(x, y, s, s, a);
         }
     }
+    /// Pulsante dei controlli rapidi: un tondo leggero, pieno di colore quando la funzione è accesa.
+    fn qbtn(&mut self, i: Ic, x: f32, y: f32, icon: f32, a: Act, on: Option<Col>) {
+        let hot = self.hot(x, y, 32.0, 32.0);
+        let k = if hot && self.pressed { 0.9 } else { 1.0 };
+        let r = if hot { 15.0 } else { 14.0 } * k;
+        let (bg, fgc) = match on {
+            Some(c) => (if hot { crate::ui::mix(c, Col::WHITE, 0.14) } else { c }, crate::ui::on_accent(c)),
+            None => (ink().a(if hot { QBG + 0.11 } else { QBG }), fg()),
+        };
+        self.circle(x + 16.0, y + 16.0, r, bg);
+        self.ic(i, icon * k, x, y, 32.0, 32.0, fgc);
+        self.zone(x, y, 32.0, 32.0, a);
+    }
     /// Pulsante a pillola con testo (.bt-act / .net-settings). Restituisce la larghezza.
     /// Pillola larga `w`, testo centrato; `sel` la colora con l'accento.
     fn pill_w(&mut self, label: &str, x: f32, y: f32, w: f32, h: f32, size: f32, a: Option<Act>, sel: Option<Col>) {
@@ -414,6 +431,9 @@ pub struct App {
     hovered: bool,
     mouse: (f32, f32),
     hover_zone: Option<usize>,
+    /// etichetta col nome del controllo rapido: accesa? e dove è stata disegnata
+    tip_on: bool,
+    tip_rc: Option<Rc>,
     pressed: Option<Act>,
     dragging: Option<Rc>,
     zones: Vec<(Rc, Act)>,
@@ -555,6 +575,8 @@ impl App {
             hovered: false,
             mouse: (-1.0, -1.0),
             hover_zone: None,
+            tip_on: false,
+            tip_rc: None,
             pressed: None,
             dragging: None,
             zones: Vec::new(),
@@ -744,7 +766,16 @@ impl App {
         if self.selftest.is_some() {
             if let Ok(m) = std::env::var("DI_FORCE") {
                 match m.as_str() {
-                    "quick" => self.set_mode(Mode::Quick),
+                    "quick" => {
+                        self.set_mode(Mode::Quick);
+                        // DI_TIP=x,y: come se il mouse fosse lì (px della finestra)
+                        let at = std::env::var("DI_TIP").ok().and_then(|v| v.split_once(',').and_then(|(x, y)| Some((x.parse::<f32>().ok()?, y.parse::<f32>().ok()?))));
+                        if let Some(at) = at {
+                            self.mouse = at;
+                            self.hovered = true;
+                            self.tip_on = true;
+                        }
+                    }
                     "expanded" => self.set_mode(Mode::Expanded),
                     "net" => self.act(Act::Open(Panel::Net)),
                     "vol" => self.set_mode(Mode::Vol),
@@ -1182,6 +1213,7 @@ impl App {
         // dal pannello aperto fuori dalla barra si torna dentro: prima si richiude, poi entra
         self.back_from_pop = self.in_bar() && Self::fits_bar(m) && (!Self::fits_bar(self.mode) || self.back_from_pop);
         self.mode = m;
+        self.tip_on = false;
         self.update_progress_timer();
         self.targets();
     }
@@ -1346,23 +1378,40 @@ impl App {
 
     fn update_region(&self) {
         // stessa forma del fotogramma prima: niente da rifare (SetWindowRgn costa e fa scattare)
-        thread_local!(static LAST: std::cell::RefCell<Vec<i32>> = const { std::cell::RefCell::new(Vec::new()) });
-        let mut key = self.region_key();
-        key.push(self.hwnd.0 as isize as i32);
-        if LAST.with(|l| std::mem::replace(&mut *l.borrow_mut(), key.clone()) == key) {
+        // (una memoria per finestra: con più isole una cancellerebbe quella dell'altra)
+        thread_local!(static LAST: std::cell::RefCell<Vec<(isize, Vec<i32>)>> = const { std::cell::RefCell::new(Vec::new()) });
+        let key = self.region_key();
+        let h = self.hwnd.0 as isize;
+        let same = LAST.with(|l| {
+            let mut l = l.borrow_mut();
+            match l.iter_mut().find(|e| e.0 == h) {
+                Some(e) if e.1 == key => true,
+                Some(e) => {
+                    e.1 = key;
+                    false
+                }
+                None => {
+                    l.push((h, key));
+                    false
+                }
+            }
+        });
+        if same {
             return;
         }
         let r = self.island();
         let s = self.scale;
+        // col vetro serve posto anche per la sua ombra
+        let m = if crate::cfg::get().glass { (4.0 * s).round() as i32 } else { 2 };
         // un po' più larga della forma: la sagoma della finestra è a scalini e taglierebbe
         // la sfumatura del bordo (riflesso del vetro "pixellato")
-        let rad = (Self::radius(r) * s * 2.0).round() as i32 + 6;
+        let rad = (Self::radius(r) * s * 2.0).round() as i32 + 2 + 2 * m;
         unsafe {
             let rgn = CreateRoundRectRgn(
-                (r.x * s).floor() as i32 - 2,
-                (r.y * s).floor() as i32 - 2,
-                ((r.x + r.w) * s).ceil() as i32 + 3,
-                ((r.y + r.h) * s).ceil() as i32 + 3,
+                (r.x * s).floor() as i32 - m,
+                (r.y * s).floor() as i32 - m,
+                ((r.x + r.w) * s).ceil() as i32 + m + 1,
+                ((r.y + r.h) * s).ceil() as i32 + m + 1,
                 rad,
                 rad,
             );
@@ -1375,16 +1424,21 @@ impl App {
             if self.bub_a.v > 0.01 {
                 for (b, _) in self.bubbles() {
                     let br = CreateRoundRectRgn(
-                        (b.x * s).floor() as i32 - 1,
-                        (b.y * s).floor() as i32 - 1,
-                        ((b.x + b.w) * s).ceil() as i32 + 2,
-                        ((b.y + b.h) * s).ceil() as i32 + 2,
-                        (BUB * s) as i32 + 2,
-                        (BUB * s) as i32 + 2,
+                        (b.x * s).floor() as i32 - m,
+                        (b.y * s).floor() as i32 - m,
+                        ((b.x + b.w) * s).ceil() as i32 + m + 1,
+                        ((b.y + b.h) * s).ceil() as i32 + m + 1,
+                        (BUB * s) as i32 + 2 * m,
+                        (BUB * s) as i32 + 2 * m,
                     );
                     let _ = CombineRgn(rgn, rgn, br, RGN_OR);
                     let _ = DeleteObject(br);
                 }
+            }
+            if let Some(t) = self.tip_rc {
+                let br = CreateRoundRectRgn((t.x * s) as i32 - 1, (t.y * s) as i32 - 1, ((t.x + t.w) * s) as i32 + 2, ((t.y + t.h) * s) as i32 + 2, (t.h * s) as i32 + 2, (t.h * s) as i32 + 2);
+                let _ = CombineRgn(rgn, rgn, br, RGN_OR);
+                let _ = DeleteObject(br);
             }
             SetWindowRgn(self.hwnd, rgn, false);
         }
@@ -1394,6 +1448,7 @@ impl App {
     fn region_key(&self) -> Vec<i32> {
         let s = self.scale;
         let mut k = Vec::with_capacity(16);
+        k.push(crate::cfg::get().glass as i32);
         let mut push = |r: Rc, rad: f32| {
             k.extend_from_slice(&[(r.x * s).floor() as i32, (r.y * s).floor() as i32, ((r.x + r.w) * s).ceil() as i32, ((r.y + r.h) * s).ceil() as i32, rad.round() as i32]);
         };
@@ -1406,6 +1461,9 @@ impl App {
             for (b, _) in self.bubbles() {
                 push(b, BUB * s);
             }
+        }
+        if let Some(t) = self.tip_rc {
+            push(t, -1.0);
         }
         k
     }
@@ -1616,9 +1674,15 @@ impl App {
                 self.draw_bubbles(&mut d, &g, ba, clickable, glassed);
             }
         }
+        let tip = if self.window_shown { self.draw_tip(&g, &zones) } else { None };
+        let tip_changed = tip != self.tip_rc;
+        self.tip_rc = tip;
         if self.window_shown && fade {
             g.pop_clip();
             g.set_zoom(1.0, 0.0, 0.0);
+        }
+        if tip_changed {
+            self.update_region();
         }
         let t_end = std::time::Instant::now();
         crate::theme::set_glass(None);
@@ -1960,10 +2024,8 @@ impl App {
             x += 36.0;
         }
         // gruppi: musica | altri controlli; una lineetta quando si cambia gruppo
-        let mut last_media: Option<bool> = None;
         for &it in cf.quick_order.iter().filter(|&&it| cf.quick_on(it)) {
             use crate::cfg::*;
-            let is_media = it == IT_MUSIC;
             let shown = match it {
                 IT_MUSIC => has,
                 IT_BT => self.radio.is_some(),
@@ -1975,36 +2037,37 @@ impl App {
             if !shown {
                 continue;
             }
-            if last_media != Some(is_media) {
-                d.sep(x + 2.0, cy);
-                x += 5.0 + 4.0;
-                last_media = Some(is_media);
-            }
             match it {
                 IT_MUSIC => {
-                    d.round(Ic::Prev, x, y, 32.0, 16.0, Act::Prev, true, 0.0);
-                    x += 36.0;
-                    d.round(if m.playing { Ic::Pause } else { Ic::Play }, x, y, 32.0, 18.0, Act::Play, true, 0.0);
-                    x += 36.0;
-                    d.round(Ic::Next, x, y, 32.0, 16.0, Act::Next, true, 0.0);
-                    x += 36.0;
+                    // i tre comandi in una capsula sola; attorno a play l'avanzamento del brano
+                    d.fill(x, cy - 14.0, 104.0, 28.0, 14.0, ink().a(QBG));
+                    d.round(Ic::Prev, x, y, 32.0, 15.0, Act::Prev, true, 0.0);
+                    d.round(if m.playing { Ic::Pause } else { Ic::Play }, x + 36.0, y, 32.0, 15.0, Act::Play, true, 0.0);
+                    if m.dur > 0.0 {
+                        let (px, py) = (d.ox + x + 52.0, d.oy + cy);
+                        if let Some(g) = d.g {
+                            g.arc(px, py, 14.0, 1.0, ink().a(0.14), 2.0);
+                            g.arc(px, py, 14.0, (m.position_now() / m.dur) as f32, fg(), 2.0);
+                        }
+                    }
+                    d.round(Ic::Next, x + 72.0, y, 32.0, 15.0, Act::Next, true, 0.0);
+                    x += 104.0 + 6.0;
                 }
                 IT_VOL => {
                     // clic = muto, tenendo premuto = volume rapido
-                    d.round(vol_ic(self.muted), x, y, 32.0, 16.0, Act::Mute, true, 0.0);
+                    d.qbtn(vol_ic(self.muted), x, y, 15.0, Act::Mute, if self.muted { Some(RED) } else { None });
                     x += 36.0;
                 }
                 IT_LANG => {
                     let lw = (d.tw(&self.lang, 12.0, 700) + 16.0).max(32.0);
-                    if d.hot(x, y, lw, 32.0) {
-                        d.fill(x, y, lw, 32.0, 16.0, ink().a(0.14));
-                    }
+                    let hot = d.hot(x, y, lw, 32.0);
+                    d.fill(x + 2.0, cy - 14.0, lw - 4.0, 28.0, 14.0, ink().a(if hot { QBG + 0.11 } else { QBG }));
                     d.text(&self.lang, 12.0, 700, x, 0.0, lw, h, Al::C, fg());
                     d.zone(x, y, lw, 32.0, Act::LangNext);
                     x += lw + 4.0;
                 }
                 IT_DRAW => {
-                    d.round(Ic::Pen, x, y, 32.0, 15.0, Act::Draw, true, 0.0);
+                    d.qbtn(Ic::Pen, x, y, 14.0, Act::Draw, None);
                     x += 36.0;
                 }
                 _ => {
@@ -2021,39 +2084,105 @@ impl App {
                         IT_CLIP => Ic::Clip,
                         _ => Ic::Translate,
                     };
-                    d.round(ic, x, y, 32.0, 15.0, Act::Sub(it), true, 0.0);
-                    // pallino di stato
-                    let dot = match it {
+                    // acceso = pieno di colore, come un interruttore: si capisce a colpo d'occhio
+                    let on = match it {
                         IT_NET if !self.net.internet => Some(RED),
-                        IT_BT => {
-                            let conn = !self.bt_connected().is_empty();
-                            if conn {
-                                Some(self.accent_c)
-                            } else if self.radio != Some(true) {
-                                Some(ink().a(0.35))
-                            } else {
-                                None
-                            }
-                        }
+                        IT_BT if self.radio == Some(true) && !self.bt_connected().is_empty() => Some(self.accent_c),
                         IT_VOICE if self.voice.1.on => Some(self.accent_c),
                         IT_TIMER if !matches!(self.timer, Tmr::Off) => Some(self.accent_c),
                         IT_SOUND if crate::soundboard::playing() > 0 => Some(self.accent_c),
                         IT_CLIP if self.clip.on && crate::clip::state() == 2 => Some(RED),
                         _ => None,
                     };
-                    if let Some(c) = dot {
-                        d.circle(x + 24.0, y + 9.0, 3.0, c);
-                    }
+                    d.qbtn(ic, x, y, 14.0, Act::Sub(it), on);
                     x += 36.0;
                 }
             }
         }
-        if last_media == Some(true) || last_media.is_none() {
-            d.sep(x + 2.0, cy);
-            x += 5.0 + 4.0;
-        }
         d.round(Ic::Chevron, x, y, 32.0, 16.0, Act::Open(Panel::None), true, 0.0);
-        x + 32.0 + 8.0
+        x + 32.0 + 6.0
+    }
+
+    /// Nome (e stato) di un controllo rapido, per l'etichetta che compare passandoci sopra.
+    fn tip_text(&self, a: &Act) -> Option<String> {
+        use crate::cfg::*;
+        let t = |s: &str| crate::i18n::tr(s).into_owned();
+        let with = |s: &str, x: String| if x.is_empty() { t(s) } else { format!("{} · {}", t(s), x) };
+        Some(match a {
+            Act::Prev => t("Precedente"),
+            Act::Next => t("Successivo"),
+            Act::Play => with(if self.media.playing { "Pausa" } else { "Riproduci" }, if self.private() { String::new() } else { self.media.title.clone() }),
+            Act::Mute if self.muted => t("Audio disattivato"),
+            Act::Mute => format!("{} {}%", t("Volume"), (self.vol * 100.0).round() as i32),
+            Act::LangNext => t("Cambio lingua"),
+            Act::Draw => t("Disegno"),
+            Act::TimerToggle => t(if self.timer_text().is_some_and(|x| x.2) { "Pausa" } else { "Riprendi" }),
+            Act::TimerStop => t("Ferma"),
+            Act::Sub(it) => {
+                let extra = match *it {
+                    IT_NET if !self.net.internet => t("non connessa"),
+                    IT_NET => t(self.net_label()),
+                    IT_BT if self.radio != Some(true) => t("spento"),
+                    IT_BT if self.private() => String::new(),
+                    IT_BT => self.bt_connected().iter().map(|d| d.name.as_str()).collect::<Vec<_>>().join(", "),
+                    IT_VOICE => t(if self.voice.1.on { "acceso" } else { "spento" }),
+                    IT_WEATHER => self.weather.as_ref().map(|w| t(crate::weather::describe(w.code))).unwrap_or_default(),
+                    IT_TIMER => self.timer_text().map(|x| x.0).unwrap_or_default(),
+                    IT_CLIP => t(if self.clip.on && crate::clip::state() == 2 { "in registrazione" } else { "spente" }),
+                    _ => String::new(),
+                };
+                with(ITEMS.get(*it as usize)?, extra)
+            }
+            _ => return None,
+        })
+    }
+
+    /// Il mouse è passato su un altro controllo: l'etichetta lo segue se c'è già, altrimenti
+    /// compare dopo un attimo (passando di fretta non deve lampeggiare niente).
+    fn tip_hover(&mut self) {
+        unsafe {
+            if self.mode != Mode::Quick {
+                self.tip_on = false;
+                let _ = KillTimer(self.hwnd, T_TIP);
+                return;
+            }
+            let has = self.hover_zone.and_then(|i| self.zones.get(i)).is_some_and(|z| self.tip_text(&z.1).is_some());
+            if has == self.tip_on {
+                let _ = KillTimer(self.hwnd, T_TIP);
+            } else {
+                SetTimer(self.hwnd, T_TIP, if has { 350 } else { 200 }, None);
+            }
+        }
+    }
+
+    /// Etichetta accanto alla pillola, dal lato dello schermo. Restituisce dove l'ha messa.
+    fn draw_tip(&self, g: &Gfx, zones: &[(Rc, Act)]) -> Option<Rc> {
+        if !self.tip_on || self.mode != Mode::Quick || !self.hovered || self.pressed.is_some() {
+            return None;
+        }
+        let (zr, a) = zones.iter().rev().find(|z| z.0.contains(self.mouse.0, self.mouse.1))?;
+        let text = self.tip_text(a)?;
+        let text = if text.chars().count() > 48 { text.chars().take(46).collect::<String>() + "…" } else { text };
+        let isl = self.island();
+        let (ww, wh) = self.win_dims();
+        let w = (g.measure(&text, 12.0, 600).ceil() + 22.0).min(ww - 8.0);
+        const TH: f32 = 26.0;
+        let x = (zr.cx() - w / 2.0).clamp(4.0, (ww - w - 4.0).max(4.0));
+        // dentro la barra l'etichetta va oltre la barra, non sopra le sue icone
+        let out = match self.bar_depth {
+            Some((st, th)) if self.bare() => (st + th - self.lift.pos - isl.h).max(0.0),
+            _ => 0.0,
+        } + 7.0;
+        let y = if iedge() == EDGE_BOTTOM { isl.y - out - TH } else { isl.y + isl.h + out };
+        if y < 0.0 || y + TH > wh {
+            return None;
+        }
+        let r = Rc::new(((x * self.scale).round()) / self.scale, ((y * self.scale).round()) / self.scale, w, TH);
+        // sempre scura e piena: si legge su qualsiasi sfondo
+        g.fill_rr(r, TH / 2.0, Col(0.07, 0.07, 0.08, 0.96));
+        g.stroke_rr(r.inset(0.5, 0.5), TH / 2.0 - 0.5, Col(1.0, 1.0, 1.0, 0.12), 1.0);
+        g.text(&text, 12.0, 600, r, Al::C, Col(0.97, 0.97, 0.98, 1.0));
+        Some(r)
     }
 
     /// Avviso al volo (volume, rete, Bluetooth).
@@ -3174,7 +3303,7 @@ impl App {
     }
 
     fn update_progress_timer(&self) {
-        let need = self.mode == Mode::Expanded && self.media.present && self.media.playing && self.media.dur > 0.0;
+        let need = matches!(self.mode, Mode::Expanded | Mode::Quick) && self.media.present && self.media.playing && self.media.dur > 0.0;
         unsafe {
             if need {
                 SetTimer(self.hwnd, T_PROGRESS, 1000, None);
@@ -3316,6 +3445,16 @@ impl App {
                     let _ = KillTimer(self.hwnd, T_COPIED);
                 }
                 self.request_frame();
+            }
+            T_TIP => {
+                unsafe {
+                    let _ = KillTimer(self.hwnd, T_TIP);
+                }
+                let on = self.mode == Mode::Quick && self.hover_zone.and_then(|i| self.zones.get(i)).is_some_and(|z| self.tip_text(&z.1).is_some());
+                if on != self.tip_on {
+                    self.tip_on = on;
+                    self.request_frame();
+                }
             }
             T_HOLD => {
                 unsafe {
@@ -3609,6 +3748,7 @@ impl App {
         let hz = self.zone_at(self.mouse);
         if hz != self.hover_zone || hz.map(|i| self.zones[i].1 == Act::VolSlider).unwrap_or(false) {
             self.hover_zone = hz;
+            self.tip_hover();
             self.request_frame();
         }
     }
@@ -3616,6 +3756,10 @@ impl App {
     fn on_mouse_leave(&mut self) {
         self.hovered = false;
         self.hover_zone = None;
+        self.tip_on = false;
+        unsafe {
+            let _ = KillTimer(self.hwnd, T_TIP);
+        }
         self.request_frame();
         if self.dragging.is_none() {
             unsafe {

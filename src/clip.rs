@@ -53,6 +53,13 @@ pub const AUDIO_KBPS: [u32; 4] = [96, 128, 160, 192];
 pub const HOTKEY_ID: i32 = 0x5200;
 const RATE: u32 = 48_000;
 const HNS: i64 = 10_000_000;
+/// ogni quanto si svuotano le casse e il microfono: poche letture grandi pesano molto meno di
+/// tante piccole (il video ha il suo ritmo, l'audio si allinea coi tempi dei pacchetti)
+const AUDIO_TICK: Duration = Duration::from_millis(100);
+/// memoria di Windows per l'audio non ancora letto (100 ns): basta anche se il PC è sotto sforzo
+const AUDIO_BUF: i64 = 10_000_000;
+/// l'audio si produce con questo ritardo (ms), il tempo che arrivino i pacchetti
+const AUDIO_LAG_MS: i64 = 200;
 /// texture NV12 che girano tra convertitore ed encoder
 const POOL: usize = 6;
 
@@ -293,7 +300,7 @@ pub fn self_test(dir: PathBuf) -> String {
     let (n_v, n_a, keys) = sh.as_ref().and_then(|s| s.store.lock().ok().map(|st| (st.entries.iter().filter(|e| !e.audio).count(), st.entries.iter().filter(|e| e.audio).count(), st.entries.iter().filter(|e| e.key && !e.audio).count()))).unwrap_or((0, 0, 0));
     let t1 = Instant::now();
     let saved = match &sh {
-        Some(s) => write_clip(s),
+        Some(s) => save_now(s),
         None => Err("motore non partito".into()),
     };
     let save_ms = t1.elapsed().as_millis();
@@ -367,7 +374,7 @@ pub fn save() {
     };
     std::thread::Builder::new()
         .name("clip-save".into())
-        .spawn(move || match write_clip(&sh) {
+        .spawn(move || match save_now(&sh) {
             Ok(secs) => post(true, format!("Clip salvata · {}", dur_label(secs))),
             Err(e) => post(false, e),
         })
@@ -1166,7 +1173,7 @@ impl Src {
         let (ch, rate, bits, tag) = ((*f).nChannels as usize, (*f).nSamplesPerSec, (*f).wBitsPerSample, (*f).wFormatTag);
         let sub = if tag == 0xFFFE { (*(f as *const WAVEFORMATEXTENSIBLE)).SubFormat.data1 as u16 } else { tag };
         let flags = if loopback { AUDCLNT_STREAMFLAGS_LOOPBACK } else { 0 };
-        let r = client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 2_000_000, 0, f, None);
+        let r = client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, AUDIO_BUF, 0, f, None);
         CoTaskMemFree(Some(f as *const _));
         r.ok()?;
         let float = sub == 3 && bits == 32;
@@ -1265,14 +1272,9 @@ impl Src {
         }
     }
 
-    /// Campione (sinistro, destro) alla posizione `f`, 0 se non c'è.
-    fn at(&self, f: i64) -> (f32, f32) {
-        let start = self.next - (self.q.len() / 2) as i64;
-        if f < start || f >= self.next {
-            return (0.0, 0.0);
-        }
-        let k = (f - start) as usize * 2;
-        (self.q[k], self.q[k + 1])
+    /// Somma in `out` (stereo intrecciato, dal fotogramma `from`) i campioni che ci sono.
+    fn add_to(&self, from: i64, out: &mut [f32]) {
+        add_range(&self.q, self.next - (self.q.len() / 2) as i64, from, out);
     }
 
     /// Butta quello che sta prima di `f`.
@@ -1280,6 +1282,20 @@ impl Src {
         let start = self.next - (self.q.len() / 2) as i64;
         let k = (f - start).clamp(0, (self.q.len() / 2) as i64) as usize;
         self.q.drain(..k * 2);
+    }
+}
+
+/// Somma in `out` (dal fotogramma `from`) la parte di `q` (che comincia al fotogramma `start`)
+/// che cade lì dentro; il resto resta com'è.
+fn add_range(q: &VecDeque<f32>, start: i64, from: i64, out: &mut [f32]) {
+    let a = from.max(start);
+    let b = (from + (out.len() / 2) as i64).min(start.saturating_add((q.len() / 2) as i64));
+    if b <= a {
+        return;
+    }
+    let dst = &mut out[((a - from) * 2) as usize..((b - from) * 2) as usize];
+    for (d, v) in dst.iter_mut().zip(q.range(((a - start) * 2) as usize..((b - start) * 2) as usize)) {
+        *d += v;
     }
 }
 
@@ -1292,8 +1308,7 @@ impl Drop for Src {
 }
 
 /// Id del dispositivo predefinito (per accorgersi quando cambia: cuffie ↔ casse).
-unsafe fn default_id(loopback: bool) -> Option<String> {
-    let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+unsafe fn default_id(en: &IMMDeviceEnumerator, loopback: bool) -> Option<String> {
     let dev = en.GetDefaultAudioEndpoint(if loopback { eRender } else { eCapture }, eConsole).ok()?;
     let p = dev.GetId().ok()?;
     let s = p.to_string().ok();
@@ -1400,8 +1415,8 @@ fn audio_thread(sh: Arc<Shared>, o: Opts) {
         }
         let mut sys_src = if o.sys { Src::open(true) } else { None };
         let mut mic_src = if o.mic { Src::open(false) } else { None };
-        // si produce l'audio con 150 ms di ritardo: il tempo che arrivino i pacchetti
-        const LAG: i64 = RATE as i64 * 15 / 100;
+        let Ok(en) = CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL) else { return };
+        const LAG: i64 = RATE as i64 * AUDIO_LAG_MS / 1000;
         let frame_now = |sh: &Shared| ((now_hns() - sh.base) as i128 * RATE as i128 / HNS as i128) as i64;
         let mut done = (frame_now(&sh) - LAG).max(0);
         let mut aac = match Aac::new(kbps, done) {
@@ -1409,9 +1424,10 @@ fn audio_thread(sh: Arc<Shared>, o: Opts) {
             Err(_) => return,
         };
         let mut pcm: Vec<i16> = Vec::with_capacity(RATE as usize);
+        let mut mix: Vec<f32> = Vec::with_capacity(RATE as usize);
         let mut check = Instant::now();
         while !sh.stopped() {
-            std::thread::sleep(Duration::from_millis(20));
+            std::thread::sleep(AUDIO_TICK);
             for src in [&mut sys_src, &mut mic_src] {
                 if let Some(s) = src.as_mut() {
                     if !s.read(sh.base) {
@@ -1424,13 +1440,13 @@ fn audio_thread(sh: Arc<Shared>, o: Opts) {
             if check.elapsed() > Duration::from_secs(2) {
                 check = Instant::now();
                 if o.sys {
-                    let cur = default_id(true);
+                    let cur = default_id(&en, true);
                     if sys_src.as_ref().map(|s| Some(&s.id) != cur.as_ref()).unwrap_or(true) {
                         sys_src = Src::open(true);
                     }
                 }
                 if o.mic {
-                    let cur = default_id(false);
+                    let cur = default_id(&en, false);
                     if mic_src.as_ref().map(|s| Some(&s.id) != cur.as_ref()).unwrap_or(true) {
                         mic_src = Src::open(false);
                     }
@@ -1444,17 +1460,13 @@ fn audio_thread(sh: Arc<Shared>, o: Opts) {
             if target - done > RATE as i64 * 2 {
                 done = target - RATE as i64 / 10;
             }
-            pcm.clear();
-            for f in done..target {
-                let (mut l, mut r) = (0.0f32, 0.0f32);
-                for s in [&sys_src, &mic_src].into_iter().flatten() {
-                    let (a, b) = s.at(f);
-                    l += a;
-                    r += b;
-                }
-                pcm.push((l.clamp(-1.0, 1.0) * 32767.0) as i16);
-                pcm.push((r.clamp(-1.0, 1.0) * 32767.0) as i16);
+            mix.clear();
+            mix.resize((target - done) as usize * 2, 0.0);
+            for s in [&sys_src, &mic_src].into_iter().flatten() {
+                s.add_to(done, &mut mix);
             }
+            pcm.clear();
+            pcm.extend(mix.iter().map(|v| (v.clamp(-1.0, 1.0) * 32767.0) as i16));
             for s in [&mut sys_src, &mut mic_src].into_iter().flatten() {
                 s.drop_before(target);
             }
@@ -1479,7 +1491,17 @@ fn audio_thread(sh: Arc<Shared>, o: Opts) {
 
 // ---------- salvataggio (MP4) ----------
 
-fn write_clip(sh: &Shared) -> R<u32> {
+/// Salva fino a questo istante. L'audio arriva un po' dopo il video: si aspetta quello degli
+/// ultimi momenti, ma la clip finisce comunque quando è stato premuto il tasto.
+fn save_now(sh: &Shared) -> R<u32> {
+    let at = now_hns() - sh.base;
+    if sh.audio_on {
+        std::thread::sleep(Duration::from_millis(AUDIO_LAG_MS as u64) + AUDIO_TICK + Duration::from_millis(50));
+    }
+    write_clip(sh, at)
+}
+
+fn write_clip(sh: &Shared, until: i64) -> R<u32> {
     let secs = sh.keep.load(Ordering::Relaxed) as i64;
     // copia dell'indice (i dati restano su disco)
     let (list, sps, pps, w, h, fps, abr, dir) = {
@@ -1490,12 +1512,12 @@ fn write_clip(sh: &Shared) -> R<u32> {
         if st.sps.is_empty() {
             return Err("La clip non è ancora pronta: riprova tra un attimo".into());
         }
-        let newest = st.entries.iter().rev().find(|e| !e.audio).map(|e| e.t).ok_or("La clip non è ancora pronta: riprova tra un attimo")?;
+        let newest = st.entries.iter().rev().find(|e| !e.audio && e.t <= until).map(|e| e.t).ok_or("La clip non è ancora pronta: riprova tra un attimo")?;
         let from = newest - secs * HNS;
         // si parte da un fotogramma chiave
         let v0 = st.entries.iter().find(|e| !e.audio && e.key && e.t >= from).or_else(|| st.entries.iter().find(|e| !e.audio && e.key)).map(|e| e.t).ok_or("La clip non è ancora pronta: riprova tra un attimo")?;
         let half = 512 * HNS / RATE as i64;
-        let list: Vec<Entry> = st.entries.iter().filter(|e| if e.audio { e.t >= v0 - half } else { e.t >= v0 }).copied().collect();
+        let list: Vec<Entry> = st.entries.iter().filter(|e| e.t <= until && if e.audio { e.t >= v0 - half } else { e.t >= v0 }).copied().collect();
         st.saving += 1;
         (list, st.sps.clone(), st.pps.clone(), st.w, st.h, st.fps, st.abr, st.dir.clone())
     };
@@ -1814,4 +1836,28 @@ fn stsc_stsz_co64(st: &mut Vec<u8>, s: &[&Entry], rel: &HashMap<(u32, u64), u64>
             b.extend_from_slice(&o.to_be_bytes());
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(q: &VecDeque<f32>, start: i64, from: i64, n: usize) -> Vec<f32> {
+        let mut out = vec![0.0; n * 2];
+        add_range(q, start, from, &mut out);
+        out
+    }
+
+    #[test]
+    fn audio_al_posto_giusto() {
+        // tre fotogrammi stereo dal numero 10
+        let q: VecDeque<f32> = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0].into();
+        assert_eq!(at(&q, 10, 10, 3), [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+        assert_eq!(at(&q, 10, 9, 3), [0.0, 0.0, 1.0, 2.0, 3.0, 4.0]);
+        assert_eq!(at(&q, 10, 12, 3), [5.0, 6.0, 0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(at(&q, 10, 13, 2), [0.0; 4]);
+        assert_eq!(at(&q, 10, 0, 4), [0.0; 8]);
+        // nessun pacchetto ancora arrivato
+        assert_eq!(at(&VecDeque::new(), i64::MIN, 5, 2), [0.0; 4]);
+    }
 }

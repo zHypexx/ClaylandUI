@@ -26,11 +26,17 @@ pub const LINE: Col = Col(1.0, 1.0, 1.0, 0.07);
 
 const T_ANIM: usize = 1;
 const T_TICK: usize = 2;
+/// prove: istantanea dopo il tempo scelto
+const T_SNAP: usize = 3;
 
 /// Contenuto di una finestra: disegna e risponde ai clic sugli id dei controlli.
 pub trait Screen {
     fn size(&self) -> (f32, f32);
     fn title(&self) -> String;
+    /// Misura minima, se la finestra si può ridimensionare (None: misura fissa).
+    fn min_size(&self) -> Option<(f32, f32)> {
+        None
+    }
     fn draw(&mut self, u: &mut Ui);
     fn click(&mut self, id: u32, u: &mut Ui);
     fn wheel(&mut self, _delta: f32, _u: &mut Ui) {}
@@ -72,6 +78,7 @@ pub struct Ui {
     /// orologio di Windows al millisecondo, solo mentre qualcosa si muove
     hires: bool,
     snap_path: Option<String>,
+    snap_now: bool,
 }
 
 thread_local! {
@@ -94,6 +101,13 @@ pub fn on_accent(c: Col) -> Col {
 }
 
 impl Ui {
+    /// Rifà tutto il disegno da capo (scheda video persa, scala dello schermo cambiata).
+    fn remake(&mut self) {
+        // prima si lascia il vecchio: una finestra può avere un solo strato alla volta
+        self.g = None;
+        self.g = Gfx::new(self.hwnd, (self.w * self.scale).round().max(1.0) as u32, (self.h * self.scale).round().max(1.0) as u32, self.scale).ok();
+    }
+
     pub fn redraw(&mut self) {
         unsafe {
             let _ = InvalidateRect(self.hwnd, None, false);
@@ -121,6 +135,19 @@ impl Ui {
     pub fn hover(&mut self, id: u32) -> f32 {
         let on = self.hot == Some(id);
         self.step(id | 0x8000_0000, if on { 1.0 } else { 0.0 }, 8.0)
+    }
+
+    /// Avvicinamento morbido a un valore: veloce all'inizio, dolce alla fine.
+    pub fn ease(&mut self, id: u32, target: f32) -> f32 {
+        let dt = self.dt.clamp(0.0, 0.05);
+        let v = self.anim.entry(id | 0x0800_0000).or_insert(target);
+        *v += (target - *v) * (1.0 - (-dt * 18.0).exp());
+        if (target - *v).abs() < 0.002 {
+            *v = target;
+        } else {
+            self.animating = true;
+        }
+        *v
     }
 
     pub fn keep_animating(&mut self) {
@@ -152,8 +179,8 @@ impl Ui {
     }
 
     pub fn card(&self, r: Rc) {
-        self.g().fill_rr(r, 10.0, CARD);
-        self.g().stroke_rr(r.inset(0.5, 0.5), 9.5, LINE, 1.0);
+        self.g().fill_rr(r, 12.0, CARD);
+        self.g().stroke_rr(r.inset(0.5, 0.5), 11.5, LINE, 1.0);
     }
 
     /// Interruttore 40×20, centrato verticalmente in `cy`, con il bordo destro in `right`.
@@ -259,19 +286,21 @@ impl Ui {
         self.zone(Rc::new(cx - 17.0, cy - 17.0, 34.0, 34.0), id);
     }
 
-    /// Voce di menu laterale.
-    pub fn nav(&mut self, id: u32, r: Rc, ic: Ic, label: &str, selected: bool) {
-        let hv = self.hover(id);
-        let t = self.step(id | 0x1000_0000, if selected { 1.0 } else { 0.0 }, 8.0);
-        let a = self.accent;
+    /// Icona bianca su un quadratino colorato: distingue le pagine a colpo d'occhio.
+    pub fn badge(&self, ic: Ic, r: Rc, c: Col) {
         let g = self.g();
-        g.fill_rr(r, 8.0, Col(1.0, 1.0, 1.0, 0.05 * hv + 0.07 * t));
-        if t > 0.01 {
-            let bh = 16.0 * t;
-            g.fill_rr(Rc::new(r.x, r.y + (r.h - bh) / 2.0, 3.0, bh), 1.5, a);
+        g.grad_rr(r, r.w * 0.28, mix(c, Col::WHITE, 0.18), mix(c, Col(0.0, 0.0, 0.0, 1.0), 0.12));
+        g.svg(ic, r.w * 0.6, r, Col::WHITE, false);
+    }
+
+    /// Voce di menu laterale (l'evidenza della pagina scelta la disegna chi chiama: scorre).
+    pub fn nav(&mut self, id: u32, r: Rc, ic: Ic, label: &str, selected: bool, c: Col) {
+        let hv = self.hover(id);
+        if hv > 0.01 && !selected {
+            self.g().fill_rr(r, 9.0, Col(1.0, 1.0, 1.0, 0.05 * hv));
         }
-        g.svg(ic, 17.0, Rc::new(r.x + 12.0, r.y, 20.0, r.h), if selected { a } else { FG.a(0.85) }, false);
-        g.text(label, 13.5, if selected { 600 } else { 400 }, Rc::new(r.x + 42.0, r.y, r.w - 46.0, r.h), Al::L, FG);
+        self.badge(ic, Rc::new(r.x + 9.0, r.y + (r.h - 24.0) / 2.0, 24.0, 24.0), c);
+        self.g().text(label, 13.5, if selected { 600 } else { 400 }, Rc::new(r.x + 43.0, r.y, r.w - 46.0, r.h), Al::L, FG);
         self.zone(r, id);
     }
 
@@ -325,7 +354,7 @@ fn render(u: &mut Ui, s: &mut Box<dyn Screen>) {
     let bg = if u.mica { Col(0.05, 0.05, 0.06, 0.55) } else { Col(0.075, 0.075, 0.085, 1.0) };
     u.g().fill_rr(Rc::new(-2.0, -2.0, u.w + 4.0, u.h + 4.0), 0.0, bg);
     s.draw(u);
-    let snap = u.snap_path.is_some();
+    let snap = u.snap_now && u.snap_path.is_some();
     match u.g().end_snap(snap) {
         Ok(Some((w, h, px))) => {
             if let Some(p) = u.snap_path.take() {
@@ -340,7 +369,7 @@ fn render(u: &mut Ui, s: &mut Box<dyn Screen>) {
             }
         }
         Ok(None) => {}
-        Err(_) => u.g = Gfx::new(u.hwnd, (u.w * u.scale) as u32, (u.h * u.scale) as u32, u.scale).ok(),
+        Err(_) => u.remake(),
     }
     unsafe {
         // con l'orologio normale (15,6 ms) i fotogrammi arrivano irregolari e lo scorrimento scatta:
@@ -379,7 +408,10 @@ pub fn run(class: PCWSTR, screen: Box<dyn Screen>) {
         RegisterClassExW(&wc);
         let (w, h) = screen.size();
         let title = HSTRING::from(screen.title());
-        let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+        let mut style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+        if screen.min_size().is_some() {
+            style |= WS_THICKFRAME | WS_MAXIMIZEBOX;
+        }
         let Ok(hwnd) = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, class, &title, style, CW_USEDEFAULT, CW_USEDEFAULT, 400, 300, None, None, hinst, None) else {
             return;
         };
@@ -390,6 +422,8 @@ pub fn run(class: PCWSTR, screen: Box<dyn Screen>) {
         let (ow, oh) = (rc.right - rc.left, rc.bottom - rc.top);
         let mut wa = RECT::default();
         let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut wa as *mut RECT as *mut c_void), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
+        // su schermi piccoli si apre grande quanto ci sta
+        let (ow, oh) = if screen.min_size().is_some() { (ow.min(wa.right - wa.left), oh.min(wa.bottom - wa.top)) } else { (ow, oh) };
         let x = wa.left + ((wa.right - wa.left) - ow) / 2;
         let y = wa.top + ((wa.bottom - wa.top) - oh) / 2;
         let _ = SetWindowPos(hwnd, None, x, y.max(wa.top), ow, oh, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -425,6 +459,7 @@ pub fn run(class: PCWSTR, screen: Box<dyn Screen>) {
             dt: 0.0,
             hires: false,
             snap_path: std::env::var("DI_UI_SNAP").ok(),
+            snap_now: false,
         };
         WIN.with(|c| *c.borrow_mut() = Some((ui, screen)));
         SetTimer(hwnd, T_TICK, 500, None);
@@ -432,7 +467,7 @@ pub fn run(class: PCWSTR, screen: Box<dyn Screen>) {
             // prove: fuori dallo schermo, senza rubare il primo piano
             let _ = SetWindowPos(hwnd, None, -30000, -30000, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-            SetTimer(hwnd, T_ANIM, std::env::var("DI_SNAP_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(400), None);
+            SetTimer(hwnd, T_SNAP, std::env::var("DI_SNAP_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(400), None);
         } else {
             let _ = ShowWindow(hwnd, SW_SHOW);
             let _ = SetForegroundWindow(hwnd);
@@ -475,7 +510,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             LRESULT(0)
         }
         WM_TIMER => {
-            if wp.0 == T_ANIM {
+            if wp.0 == T_SNAP {
+                with(|u, s| {
+                    u.snap_now = true;
+                    render(u, s);
+                });
+            } else if wp.0 == T_ANIM {
                 crate::gfx::pace();
                 with(|u, s| render(u, s));
             } else if wp.0 == T_TICK {
@@ -599,6 +639,39 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             // colore d'accento di Windows cambiato
             with(|u, s| render(u, s));
             DefWindowProcW(hwnd, msg, wp, lp)
+        }
+        WM_SIZE if wp.0 as u32 != SIZE_MINIMIZED => {
+            let (w, h) = ((lp.0 & 0xFFFF) as u32, ((lp.0 >> 16) & 0xFFFF) as u32);
+            with(|u, s| {
+                u.w = w as f32 / u.scale;
+                u.h = h as f32 / u.scale;
+                if u.g.as_mut().is_some_and(|g| g.resize(w, h).is_err()) {
+                    u.remake();
+                }
+                render(u, s);
+            });
+            LRESULT(0)
+        }
+        WM_GETMINMAXINFO => {
+            if let Some((w, h, k)) = with(|u, s| s.min_size().map(|m| (m.0, m.1, u.scale))).flatten() {
+                let mut rc = RECT { left: 0, top: 0, right: (w * k) as i32, bottom: (h * k) as i32 };
+                let style = WINDOW_STYLE(GetWindowLongW(hwnd, GWL_STYLE) as u32);
+                let _ = AdjustWindowRectExForDpi(&mut rc, style, false, WS_EX_NOREDIRECTIONBITMAP, (k * 96.0) as u32);
+                let mm = &mut *(lp.0 as *mut MINMAXINFO);
+                mm.ptMinTrackSize = POINT { x: rc.right - rc.left, y: rc.bottom - rc.top };
+                return LRESULT(0);
+            }
+            DefWindowProcW(hwnd, msg, wp, lp)
+        }
+        WM_DPICHANGED => {
+            // spostata su un monitor con un'altra scala
+            with(|u, _| {
+                u.scale = ((wp.0 & 0xFFFF) as f32 / 96.0).max(1.0);
+                u.remake();
+            });
+            let r = *(lp.0 as *const RECT);
+            let _ = SetWindowPos(hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+            LRESULT(0)
         }
         WM_ERASEBKGND => LRESULT(1),
         WM_DESTROY => {

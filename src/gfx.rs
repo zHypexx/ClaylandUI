@@ -339,6 +339,39 @@ impl Gfx {
         Some((size.width, size.height, out))
     }
 
+    /// La finestra ha cambiato misura: stessa swapchain, buffer nuovi.
+    pub fn resize(&mut self, w: u32, h: u32) -> Result<()> {
+        unsafe {
+            self.dc.SetTarget(None);
+            self.swap.ResizeBuffers(0, w.max(1), h.max(1), DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0))?;
+            let surface: IDXGISurface = self.swap.GetBuffer(0)?;
+            let dpi = 96.0 * self.scale;
+            let props = D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+                dpiX: dpi,
+                dpiY: dpi,
+                bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+                colorContext: ManuallyDrop::new(None),
+            };
+            let bmp = self.dc.CreateBitmapFromDxgiSurface(&surface, Some(&props))?;
+            self.dc.SetTarget(&bmp);
+        }
+        Ok(())
+    }
+
+    /// Rettangolo arrotondato con una sfumatura in diagonale (sfondi delle anteprime, icone).
+    pub fn grad_rr(&self, r: Rc, rad: f32, a: Col, b: Col) {
+        let stop = |c: Col, p: f32| D2D1_GRADIENT_STOP { position: p, color: D2D1_COLOR_F { r: c.0, g: c.1, b: c.2, a: c.3 } };
+        let rr = D2D1_ROUNDED_RECT { rect: r.d2d(), radiusX: rad, radiusY: rad };
+        unsafe {
+            let dc: &ID2D1RenderTarget = &self.dc;
+            let Ok(st) = dc.CreateGradientStopCollection(&[stop(a, 0.0), stop(b, 1.0)], D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) else { return };
+            let p = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: D2D_POINT_2F { x: r.x, y: r.y }, endPoint: D2D_POINT_2F { x: r.x + r.w, y: r.y + r.h } };
+            let Ok(br) = dc.CreateLinearGradientBrush(&p, None, &st) else { return };
+            self.dc.FillRoundedRectangle(&rr, &br);
+        }
+    }
+
     fn set(&self, c: Col) -> &ID2D1SolidColorBrush {
         unsafe {
             self.brush.SetColor(&D2D1_COLOR_F { r: c.0, g: c.1, b: c.2, a: c.3 });

@@ -5,6 +5,7 @@ Tutto quello che il programma sa fare. Questo file si vede anche dentro il progr
 
 ## Isola
 - **Isola dinamica**: una pillola su un bordo dello schermo con ora, musica e quello che scegli. Col mouse sopra si allarga e mostra i controlli, col clic apre il pannello.
+- **Azioni rapide**: passando il mouse sull'isola compaiono i controlli in capsule; le funzioni accese sono piene di colore, attorno a play si vede a che punto è il brano e fermandosi su un'icona ne compaiono nome e stato.
 - **Elementi a scelta**: per ogni elemento decidi se sta sempre in vista, al passaggio del mouse o nel pannello; l'ordine si cambia trascinando nell'anteprima delle Impostazioni.
 - **Qualsiasi bordo**: in alto, in basso, a sinistra o a destra (anche in verticale), con tre grandezze e cinque animazioni di comparsa.
 - **Rotellina per il volume**: sopra l'isola alza e abbassa il volume.
@@ -49,7 +50,7 @@ Tutto quello che il programma sa fare. Questo file si vede anche dentro il progr
 
 ## Tema e liquid glass
 - **Temi**: scuro, chiaro o tuo (sfondo, testo, riquadri, opacità), colore d'accento e carattere; salva, esporta e importa come file o codice.
-- **Liquid glass**: vetro che rifrange lo sfondo come una lente, con riflessi sui bordi, profondità che reagisce al mouse, colore a scelta o trasparente, e testo che diventa chiaro o scuro per restare leggibile.
+- **Liquid glass**: vetro che rifrange lo sfondo come una lente, con riflessi sui bordi, una leggera ombra di stacco, profondità che reagisce al mouse, colore a scelta o trasparente, e testo che diventa chiaro o scuro per restare leggibile.
 - **Vetro che segue lo sfondo**: quando cambia quello che c'è dietro (finestre spostate, pagine che scorrono) il vetro si aggiorna, anche con isola e barra visibili nelle dirette.
 
 ## Widget
@@ -62,6 +63,7 @@ Tutto quello che il programma sa fare. Questo file si vede anche dentro il progr
 - **Privacy**: modalità privacy che nasconde brani, IP, reti e città; isola e barra invisibili quando condividi lo schermo (a scelta).
 - **Giochi**: ottimizzazione di Windows per i giochi in finestra.
 - **Avvio con Windows** e **lingua** italiana o inglese.
+- **Ricerca nelle Impostazioni**: scrivi nel campo in alto (o Ctrl+F) per trovare un'impostazione; con un clic si arriva alla sua riga, che si illumina. La finestra si può ingrandire e ridimensionare.
 - **Installazione**: per te o per tutti gli utenti, disinstallazione, impostazioni predefinite.
 
 ## Aggiornamenti
